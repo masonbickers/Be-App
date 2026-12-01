@@ -26,9 +26,10 @@ export function createSharedStagingApp({ env, credential, auth, db, fieldValue }
   validateSharedStaging(env, credential);
   const app = express();
   app.disable('x-powered-by');
-  app.use(trainerSharedGateway({ env, auth, db }));
+  const trainer = trainerSharedGateway({ env, auth, db });
+  app.use(trainer);
   if (env.TRAINER_SHARED_WEB_ONLY !== '1') {
-    app.use('/native-fitness/v1', nativeFitnessRouter({ env, auth, db, fieldValue }));
+    app.use('/native-fitness/v1', nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnections: trainer.aiConnections }));
   }
 
   const ready = createReadiness({
@@ -44,7 +45,11 @@ export function createSharedStagingApp({ env, credential, auth, db, fieldValue }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const env = process.env;
+  const env = {
+    ...process.env,
+    TRAINER_SHARED_NUTRITION_COMMANDS: process.env.TRAINER_SHARED_NUTRITION_COMMANDS ?? '1',
+    TRAINER_SHARED_GARMIN_RECOVERY_ENABLED: process.env.TRAINER_SHARED_GARMIN_RECOVERY_ENABLED ?? '1',
+  };
   let credential;
   try {
     credential = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON ?? '');

@@ -8,11 +8,12 @@ import { changeWorkout } from '../lib/fitness/nativeChanges.js';
 
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 
-export function nativeFitnessRouter({ env, auth, db, fieldValue }) {
+export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnections, syntheticUids }) {
   const config = sharedAccessConfig(env);
   if (!config) return null;
   if (auth.app?.options?.projectId !== config.projectId || db.projectId !== config.projectId) throw Error('Invalid native fitness project');
-  const allowed = new Set([env.TRAINER_SHARED_OWNER_UID, env.APP_ENV === 'staging' ? env.TRAINER_SHARED_TEST_UID : null].filter(Boolean));
+  if (syntheticUids && env.APP_ENV !== 'development') throw new Error('Synthetic users require emulators');
+  const allowed = new Set(syntheticUids ?? [env.TRAINER_SHARED_OWNER_UID, env.APP_ENV === 'staging' ? env.TRAINER_SHARED_TEST_UID : null].filter(Boolean));
   const access = sharedAccess({ config, auth, db });
   const stores = sharedFitnessStore(db, access);
   const router = express.Router();
@@ -27,7 +28,9 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue }) {
       const uid = await access.verifiedUid(token);
       return res.json(await fn(uid, req));
     } catch (error) {
-      if (error instanceof FitnessError) return res.status(error.status).json({ code: error.code });
+      if (error instanceof FitnessError || (error?.status === 404 && error.code === 'not_found')) {
+        return res.status(error.status).json({ code: error.code });
+      }
       console.error(JSON.stringify({ event: 'native_fitness_unavailable' }));
       return res.status(503).json({ code: 'service_unavailable' });
     }
@@ -39,6 +42,22 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue }) {
   }
   router.get('/status', handler(async uid => ({ shared: await pilot(uid) })));
   router.use(express.json({ limit: '512kb' }));
+  if (getAiConnections) {
+    const manageConnections = async uid => {
+      if (!allowed.has(uid)) throw new FitnessError(403, 'not_enrolled');
+      await access.enrolled(uid);
+      const manager = await getAiConnections();
+      if (!manager) throw new FitnessError(404, 'not_found');
+      return manager;
+    };
+    router.get('/ai-connections', handler(async uid => (await manageConnections(uid)).list(uid)));
+    router.post('/ai-connections/revoke', handler(async (uid, req) => {
+      const manager = await manageConnections(uid);
+      const { id } = req.body ?? {};
+      if (!safeRecordId(id) || Object.keys(req.body).length !== 1) throw new FitnessError(400, 'invalid_request');
+      return manager.revoke(uid, id);
+    }));
+  }
   router.post('/meals', handler(async (uid, req) => {
     if (!allowed.has(uid)) throw new FitnessError(403, 'not_enrolled');
     const { id, requestId, action, baseline = null, payload = null } = req.body ?? {};

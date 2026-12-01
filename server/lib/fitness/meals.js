@@ -74,13 +74,13 @@ export function canonicalMeals(db, uid, zone) {
   }
 
   async function remedyMeal(tx, id, expectedVersion, action, changes, validate, expectedUpdateTime) {
-    if (!safeRecordId(id) || !['correct', 'void', 'undo'].includes(action)) throw new FitnessError(400, 'invalid_correction');
+    if (!safeRecordId(id) || !['correct', 'void', 'undo', 'restore'].includes(action)) throw new FitnessError(400, 'invalid_correction');
     const ref = meals.doc(id);
     const archive = ref.collection('trainerDeleted').doc('current');
     const history = revisions(id);
     const snapshot = await tx.get(ref);
     if (!snapshot.exists) {
-      if (action !== 'undo') throw new FitnessError(404, 'not_found');
+      if (action !== 'undo' && action !== 'restore') throw new FitnessError(404, 'not_found');
       const deleted = (await tx.get(archive)).data();
       if (!deleted) throw new FitnessError(404, 'not_found');
       if (deleted.version !== expectedVersion) throw new FitnessError(409, 'version_conflict');
@@ -89,6 +89,7 @@ export function canonicalMeals(db, uid, zone) {
       tx.delete(archive);
       return { ...toView(deleted.stored, id, zone), version };
     }
+    if (action === 'restore') throw new FitnessError(409, 'meal_is_active');
     const { id: _, version, updateTime, ...before } = view(snapshot);
     const stored = snapshot.data();
     if (version !== expectedVersion || (expectedUpdateTime != null && expectedUpdateTime !== updateTime) ||
