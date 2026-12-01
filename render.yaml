@@ -1,0 +1,42 @@
+services:
+  - type: web
+    name: be-coach-staging
+    runtime: node
+    region: frankfurt
+    plan: free
+    branch: codex/be-shared-mcp-staging
+    autoDeployTrigger: 'off'
+    buildCommand: npm ci --ignore-scripts && npm ci --prefix server --omit=dev --ignore-scripts
+    startCommand: cd server && node shared-staging.js
+    healthCheckPath: /ready
+    envVars:
+      - key: NODE_VERSION
+        value: '22'
+      - key: NODE_ENV
+        value: production
+      - key: APP_ENV
+        value: staging
+      - key: FIREBASE_PROJECT_ID
+        value: be-app-staging-277867142631
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: TRAINER_SHARED_ENABLED
+        value: '1'
+      - key: TRAINER_SHARED_PROJECT_NUMBER
+        value: '970964575206'
+      - key: TRAINER_SHARED_ORIGIN
+        value: https://trainer-owner-demo-be-staging.vercel.app
+      - key: TRAINER_SHARED_WORKLOAD_AUDIENCE
+        value: https://be-coach-staging.onrender.com/trainer-shared
+      - key: TRAINER_SHARED_WORKLOAD_SUBJECT
+        value: '112037179918386284088'
+      - key: TRAINER_SHARED_OWNER_UID
+        sync: false
+      - key: TRAINER_SHARED_TEST_UID
+        sync: false
+      - key: TRAINER_SHARED_FIREBASE_WEB_API_KEY
+        sync: false
+      - key: TRAINER_SHARED_GARMIN_MCP_ENABLED
+        value: '1'
+      - key: TRAINER_SHARED_MCP_CLIENTS_JSON
+        value: '[{"client_id":"trainer-independent-staging","client_name":"Trainer independent preview","redirect_uris":["http://127.0.0.1:3389/callback"],"token_endpoint_auth_method":"none"}]'

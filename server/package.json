@@ -1,0 +1,44 @@
+{
+  "name": "version1.0-api",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Express API for AI plan generation and Garmin Integration",
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "dev": "nodemon index.js",
+    "test:plan-rules": "node scripts/plan-rules-invariants.js",
+    "test:plan-rules:matrix": "node scripts/plan-rules-invariants.js",
+    "test:plan-v2": "node scripts/plan-v2-smoke.js",
+    "test:ai": "node --test scripts/openai-*-tests.mjs scripts/nutrition-meal-review-tests.mjs scripts/nutrition-quality-state-tests.mjs scripts/typed-meal-*-tests.mjs scripts/typed-meal-tests.mjs scripts/barcode-*-tests.mjs",
+    "eval:ai": "node scripts/openai-eval.mjs"
+  },
+  "dependencies": {
+    "@date-fns/tz": "^1.4.1",
+    "@trainer/mcp-engine": "file:vendor/trainer-mcp-engine-1.0.0.tgz",
+    "axios": "^1.7.9",
+    "cors": "^2.8.5",
+    "dotenv": "^16.6.1",
+    "express": "^4.19.2",
+    "firebase-admin": "^13.0.0",
+    "fit-encoder": "^0.1.5",
+    "google-auth-library": "10.9.1",
+    "heic-decode": "2.0.0",
+    "oauth-1.0a": "^2.2.6",
+    "openai": "6.34.0",
+    "pdf-parse": "2.4.5",
+    "sharp": "^0.35.5"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.7"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.13.6",
+    "brace-expansion@^1.1.0": "1.1.21",
+    "qs": "^6.16.0"
+  }
+}
