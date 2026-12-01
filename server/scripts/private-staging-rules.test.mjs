@@ -15,11 +15,54 @@ const makeToken = (id, verified = false) => {
   email_verified:verified,firebase:{sign_in_provider:'password'}
  }) + '.';
 };
+function firestoreValue(value) {
+ if (typeof value === 'boolean') return {booleanValue:value};
+ if (typeof value === 'string') return {stringValue:value};
+ return {mapValue:{fields:firestoreFields(value)}};
+}
+const firestoreFields = data => Object.fromEntries(Object.entries(data).map(([key,value])=>[key,firestoreValue(value)]));
 const call = (path, token, data) => fetch(endpoint + '/' + path, {
  method:data?'PATCH':'GET',
  headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
- ...(data&&{body:JSON.stringify({fields:Object.fromEntries(Object.entries(data).map(([key,value])=>[key,
-  typeof value==='boolean'?{booleanValue:value}:{stringValue:value}]))})})
+ ...(data&&{body:JSON.stringify({fields:firestoreFields(data)})})
+});
+
+test('build 5 can save the enrolled tester onboarding while Garmin connection metadata remains protected', async () => {
+ const uid = 'onboarding-tester';
+ const profile = 'users/' + uid;
+ const enrollment = 'trainerPilotUsers/' + uid;
+ const token = makeToken(uid);
+ const flags = {enabled:true,writesViaService:true,allowUnverifiedNative:true};
+ const garmin = {desired:true,connected:false};
+ const payload = {
+  name:'Synthetic tester',welcomeSeen:true,onboardingComplete:true,
+  connectedAppPreferences:{garmin},
+  integrations:{garmin,strava:{desired:false,connected:false}}
+ };
+ assert.equal((await call(profile,'owner',{welcomeSeen:false,onboardingComplete:false})).status,200);
+ assert.equal((await call(profile,token,payload)).status,403);
+ assert.equal((await call(enrollment,'owner',flags)).status,200);
+ assert.equal((await call(profile+'/planPrefs/current',token,{goal:'10K'})).status,200);
+ assert.equal((await call(profile+'/nutrition/profile',token,{goal:'Maintain'})).status,200);
+ for (const invalid of [
+  {...payload,onboardingComplete:false},
+  {...payload,integrations:{garmin:{...garmin,connected:true}}},
+  {...payload,integrations:{garmin:{...garmin,token:'synthetic credential'}}},
+  {...payload,integrations:{garmin,garminActivity:{desired:true,connected:false}}},
+  {...payload,connectedAppPreferences:{garmin:{...garmin,desired:false}}},
+ ]) assert.equal((await call(profile,token,invalid)).status,403);
+ assert.equal((await call(profile,makeToken('somebody-else'),payload)).status,403);
+ assert.equal((await call(profile,token,payload)).status,200);
+ assert.equal((await call(profile,token,payload)).status,200);
+ assert.equal((await call(profile,token,{
+  ...payload,connectedAppPreferences:{garmin:{desired:false,connected:false}},
+  integrations:{garmin:{desired:false,connected:false}}
+ })).status,403);
+ // An existing connection cannot be cleared, even during onboarding.
+ assert.equal((await call(profile,'owner',{
+  onboardingComplete:false,integrations:{garmin:{connected:true,connectionId:'synthetic'}}
+ })).status,200);
+ assert.equal((await call(profile,token,payload)).status,403);
 });
 
 test('staging rules permit reads for the enrolled owner, keep canonical writes on the API and deny cross-user and self-enrollment access', async () => {

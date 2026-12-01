@@ -97,17 +97,40 @@ service cloud.firestore {
     }
 
     // Only an operator-managed pilot enrollment can permit unverified native access.
-    function isNativeProfileOwner(uid) {
+    function hasPrivateStagingEnrollment(uid) {
       let enrollment = /databases/$(db)/documents/trainerPilotUsers/$(uid);
-      return isSelf(uid) || (
-        accountOwner(uid)
+      return accountOwner(uid)
         && request.auth.token.iss == 'https://securetoken.google.com/be-app-staging-277867142631'
         && request.auth.token.firebase.sign_in_provider == 'password'
         && exists(enrollment)
         && get(enrollment).data.get('enabled', false) == true
         && get(enrollment).data.get('writesViaService', false) == true
-        && get(enrollment).data.get('allowUnverifiedNative', false) == true
-      );
+        && get(enrollment).data.get('allowUnverifiedNative', false) == true;
+    }
+
+    function isNativeProfileOwner(uid) {
+      return isSelf(uid) || hasPrivateStagingEnrollment(uid);
+    }
+
+    // Build 5 copies onboarding preferences into integrations. Only permit its
+    // disconnected placeholder when the enrolled tester first completes setup.
+    function isStagingOnboardingPlaceholder(uid) {
+      let before = integrationMap(resource.data);
+      let after = integrationMap(request.resource.data);
+      let garmin = after.get('garmin', {});
+      let preferences = request.resource.data.get('connectedAppPreferences', {});
+      return hasPrivateStagingEnrollment(uid)
+        && resource.data.get('onboardingComplete', false) == false
+        && request.resource.data.get('onboardingComplete', false) == true
+        && request.resource.data.get('welcomeSeen', false) == true
+        && !('garmin' in before)
+        && !after.diff(before).affectedKeys().hasAny(['garminActivity', 'garminTraining'])
+        && garmin is map
+        && garmin.keys().hasOnly(['desired', 'connected'])
+        && garmin.get('desired', null) is bool
+        && garmin.get('connected', null) == false
+        && preferences is map
+        && preferences.get('garmin', {}) == garmin;
     }
 
     /* USERS + SUBCOLLECTIONS */
@@ -116,8 +139,11 @@ service cloud.firestore {
       allow create: if accountOwner(uid)
         && !integrationMap(request.resource.data).keys().hasAny(garminProfileKeys());
       allow update: if isNativeProfileOwner(uid)
-        && !integrationMap(request.resource.data).diff(integrationMap(resource.data))
-          .affectedKeys().hasAny(garminProfileKeys());
+        && (
+          !integrationMap(request.resource.data).diff(integrationMap(resource.data))
+            .affectedKeys().hasAny(garminProfileKeys())
+          || isStagingOnboardingPlaceholder(uid)
+        );
       allow delete: if isNativeProfileOwner(uid)
         && !integrationMap(resource.data).keys().hasAny(garminProfileKeys());
 
