@@ -25,10 +25,17 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
     res.set('Cache-Control', 'private, no-store');
     next();
   });
-  const handler = fn => async (req, res) => {
+  async function canDeferEmailVerification(uid) {
+    if (uid !== personal) return false;
+    const enrollment = (await db.doc('trainerPilotUsers/' + uid).get()).data();
+    return enrollment?.enabled === true && enrollment.writesViaService === true &&
+      enrollment.allowUnverifiedNative === true;
+  }
+
+  const handler = (fn, { allowDeferredVerification = false } = {}) => async (req, res) => {
     try {
       const token = /^Bearer ([^\s]+)$/i.exec(req.get('authorization') || '')?.[1];
-      const uid = await access.verifiedUid(token);
+      const uid = await access.verifiedUid(token, allowDeferredVerification ? canDeferEmailVerification : undefined);
       return res.json(await fn(uid, req));
     } catch (error) {
       if (error instanceof FitnessError || (error?.status === 404 && error.code === 'not_found')) {
@@ -43,7 +50,8 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
     const enrollment = (await db.doc('trainerPilotUsers/' + uid).get()).data();
     return enrollment?.enabled === true && enrollment.writesViaService === true;
   }
-  router.get('/status', handler(async uid => ({ shared: await pilot(uid) })));
+  const core = fn => handler(fn, { allowDeferredVerification: true });
+  router.get('/status', core(async uid => ({ shared: await pilot(uid) })));
   router.use(express.json({ limit: '512kb' }));
   if (getAiConnections) {
     const manageConnections = async uid => {
@@ -61,7 +69,7 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
       return manager.revoke(uid, id);
     }));
   }
-  router.post('/meals', handler(async (uid, req) => {
+  router.post('/meals', core(async (uid, req) => {
     if (!allowed.has(uid)) throw new FitnessError(403, 'not_enrolled');
     const { id, requestId, action, baseline = null, payload = null } = req.body ?? {};
     if ((baseline != null && (typeof baseline !== 'string' || baseline.length > 20000)) ||
@@ -70,7 +78,7 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
     const command = { id, action, baseline, payload, ...(action === 'bali' && { requestId }) };
     return fitness.mutation('native:meal:' + action, command, requestId, tx => fitness.nativeMeal(tx, command));
   }));
-  router.post('/workouts/complete', handler(async (uid, req) => {
+  router.post('/workouts/complete', core(async (uid, req) => {
     if (!allowed.has(uid)) throw new FitnessError(403, 'not_enrolled');
     const { draftId, sessionKey = null, planId = null, identity = {}, activity, completion, completedAtMs } = req.body ?? {};
     if (!safeRecordId(draftId) || (sessionKey !== null && (!safeRecordId(sessionKey) || !safeRecordId(planId))) ||
@@ -81,7 +89,7 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
     return fitness.mutation('native:workout:complete', command, draftId,
       tx => completeNativeWorkout({ db, tx, uid, command, fitness, fieldValue }));
   }));
-  router.post('/workouts/change', handler(async (uid, req) => {
+  router.post('/workouts/change', core(async (uid, req) => {
     if (!allowed.has(uid)) throw new FitnessError(403, 'not_enrolled');
     const { requestId, action, sessionKey = null, planId = null, id = null, expectedLog = null,
       expectedRecord = null, identity = {}, changes = {} } = req.body ?? {};

@@ -78,7 +78,7 @@ export function sharedAccess({ config, auth, db, verifyWorkload, now = () => Mat
     return row.data();
   }
 
-  async function verifyUser(token, session, requireEnrollment = true) {
+  async function verifyUser(token, session, requireEnrollment = true, allowUnverifiedPasswordUser) {
     if (typeof token !== 'string' || !token) throw deny();
     let claims;
     try {
@@ -90,8 +90,9 @@ export function sharedAccess({ config, auth, db, verifyWorkload, now = () => Mat
     if (claims?.aud !== config.projectId || claims.iss !== issuer + config.projectId ||
       typeof claims.uid !== 'string' || !claims.uid || claims.uid.includes('/') || claims.uid !== claims.sub ||
       !Number.isFinite(claims.exp) || claims.exp <= now() || !claims.firebase?.sign_in_provider ||
-      claims.firebase.sign_in_provider === 'anonymous' ||
-      (claims.firebase.sign_in_provider === 'password' && claims.email_verified !== true)) throw deny();
+      claims.firebase.sign_in_provider === 'anonymous') throw deny();
+    if (claims.firebase.sign_in_provider === 'password' && claims.email_verified !== true &&
+      !(await allowUnverifiedPasswordUser?.(claims.uid))) throw deny();
     if (requireEnrollment) await enrolled(claims.uid);
     return claims;
   }
@@ -103,7 +104,8 @@ export function sharedAccess({ config, auth, db, verifyWorkload, now = () => Mat
       return (await db.doc('trainerPilotUsers/' + uid).get()).data()?.enabled === true;
     },
     verify: token => verifyUser(token, false),
-    verifiedUid: async token => (await verifyUser(token, false, false)).uid,
+    verifiedUid: async (token, allowUnverifiedPasswordUser) =>
+      (await verifyUser(token, false, false, allowUnverifiedPasswordUser)).uid,
     async user(token, { session = false } = {}) {
       return (await verifyUser(token, session)).uid;
     },
