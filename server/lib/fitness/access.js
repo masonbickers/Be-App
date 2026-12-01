@@ -34,6 +34,17 @@ export function sharedAccessConfig(env) {
   return { projectId: project[0], origin: origin.origin, audience, subject };
 }
 
+export function privateStagingUid(env) {
+  const uid = env.TRAINER_SHARED_PRIVATE_UID;
+  if (uid === undefined || uid === '') return null;
+  if (env.APP_ENV !== 'staging' || env.TRAINER_SHARED_WEB_ONLY === '1' ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(uid) ||
+    [env.TRAINER_SHARED_OWNER_UID, env.TRAINER_SHARED_TEST_UID].includes(uid)) {
+    throw new Error('Invalid private staging identity');
+  }
+  return uid;
+}
+
 export class FitnessError extends Error {
   constructor(status, code) {
     super(code);
