@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { request } from 'node:http';
 import test from 'node:test';
 
 const source = new URL('../shared-staging.js', import.meta.url);
@@ -46,4 +47,64 @@ test('restricted staging serves health and rejects unsigned or inference request
     const response = await fetch(origin + path, { method: 'POST' });
     assert.equal(response.status, 404, path);
   }
+});
+
+test('staging exposes only the canonical MCP and OAuth routes, without unlocking the gateway', async t => {
+  const { trainerSharedGateway } = await import('../routes/trainer-shared.js');
+  const { default: express } = await import('express');
+  const stagingOrigin = 'https://be-coach-staging.onrender.com';
+  const canonicalHost = new URL(stagingOrigin).host;
+  let options;
+  const auth = { app: { options: { projectId: project } } };
+  const db = { projectId: project };
+  const config = { env, auth, db, exposeStagingMcp: true, loadEngine: async () => ({
+    trainerMcpPaths: ['/mcp'],
+    verifyFirebaseWebKey: async () => {},
+    createSharedDashboardApp: () => {},
+    createTrainerMcpApp: input => {
+      options = input;
+      const engine = express();
+      engine.locals.aiConnections = { list() {}, revoke() {} };
+      engine.use((req, res) => res.json({ url: req.url, forwarded: req.get('x-forwarded-host') ?? null,
+        workload: req.get('x-trainer-workload') ?? null }));
+      return engine;
+    },
+  }) };
+  assert.throws(() => trainerSharedGateway({ ...config, env: { ...env, TRAINER_SHARED_WEB_ONLY: '1' } }),
+    /isolated Be staging runtime/);
+  assert.throws(() => trainerSharedGateway({ ...config, env: { ...env, APP_ENV: 'production',
+    FIREBASE_PROJECT_ID: 'be-app-5cdd1', TRAINER_SHARED_PROJECT_NUMBER: '277867142631' },
+    auth: { app: { options: { projectId: 'be-app-5cdd1' } } }, db: { projectId: 'be-app-5cdd1' } }),
+    /isolated Be staging runtime/);
+  const app = express();
+  app.use(trainerSharedGateway(config));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, 'listening');
+  const call = (path, method = 'GET', host = canonicalHost) => new Promise((resolve, reject) => {
+    const req = request({ hostname: '127.0.0.1', port: server.address().port, path, method,
+      headers: { Host: host, 'x-forwarded-host': canonicalHost, 'x-trainer-workload': 'invalid' } }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { body += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, json: () => JSON.parse(body) }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal((await call('/mcp', 'POST', 'wrong.example')).status, 403);
+  assert.equal((await call('/mcp')).status, 405);
+  assert.equal((await call('/admin')).status, 404);
+  assert.equal((await call('/MCP', 'POST')).status, 404);
+  assert.equal((await call('/mcp/', 'POST')).status, 404);
+  assert.equal((await call('/trainer-shared/web/config')).status, 401);
+  assert.equal((await call('/trainer-shared/mcp', 'POST')).status, 401);
+  assert.equal(options, undefined);
+  const discovery = await call('/.well-known/oauth-authorization-server');
+  assert.equal(discovery.status, 200);
+  assert.deepEqual(await discovery.json(), { url: '/.well-known/oauth-authorization-server', forwarded: null, workload: null });
+  assert.equal(options.origin, stagingOrigin);
+  assert.deepEqual(options.clients.map(client => client.redirect_uris), [
+    ['https://chatgpt.com/connector_platform_oauth_redirect'],
+  ]);
 });

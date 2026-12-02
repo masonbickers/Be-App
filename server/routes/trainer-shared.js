@@ -1,3 +1,4 @@
+import { STAGING_PROJECT } from '../lib/deployment/environment.mjs';
 import { OAuth2Client } from 'google-auth-library';
 import { FitnessError, privateStagingUid, sharedAccess, sharedAccessConfig } from '../lib/fitness/access.js';
 import { sharedFitnessStore } from '../lib/fitness/store.js';
@@ -10,7 +11,24 @@ const identity = new OAuth2Client();
 const verifyGoogleWorkload = async (idToken, audience) =>
   (await identity.verifyIdToken({ idToken, audience })).getPayload();
 
-export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin, verifyWorkload = verifyGoogleWorkload, loadEngine = async () => ({
+const stagingMcpOrigin = 'https://be-coach-staging.onrender.com';
+const stagingMcpMethods = new Map([
+  ['/mcp', 'POST'],
+  ['/authorize', 'GET'],
+  ['/authorize/complete', 'POST'],
+  ['/token', 'POST'],
+  ['/revoke', 'POST'],
+  ['/.well-known/oauth-authorization-server', 'GET'],
+  ['/.well-known/oauth-protected-resource/mcp', 'GET'],
+]);
+const stagingChatGptClient = {
+  client_id: 'be-staging-chatgpt',
+  client_name: 'ChatGPT',
+  redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'],
+  token_endpoint_auth_method: 'none',
+};
+
+export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin, exposeStagingMcp = false, verifyWorkload = verifyGoogleWorkload, loadEngine = async () => ({
   ...await import('@trainer/mcp-engine'), ...await import('@trainer/mcp-engine/routes'),
   ...await import('@trainer/mcp-engine/dashboard'), ...await import('@trainer/mcp-engine/environment'),
 }) }) {
@@ -29,6 +47,17 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     (syntheticUids && syntheticUids.some(user => user !== uid)))) {
     throw new Error('Shared Trainer web-only preview requires one staging owner');
   }
+  if (exposeStagingMcp && (env.APP_ENV !== 'staging' || config.projectId !== STAGING_PROJECT || webOnly ||
+    config.audience !== stagingMcpOrigin + '/trainer-shared' || config.origin === stagingMcpOrigin)) {
+    throw new Error('Public MCP transport requires the isolated Be staging runtime');
+  }
+  const mcpOrigin = exposeStagingMcp ? stagingMcpOrigin : config.origin;
+  const authClients = webOnly ? [] : JSON.parse(env.TRAINER_SHARED_MCP_CLIENTS_JSON);
+  const mcpClients = exposeStagingMcp ? [
+    ...authClients.filter(client => client.client_id === 'trainer-independent-staging' &&
+      client.redirect_uris?.length === 1 && client.redirect_uris[0] === 'http://127.0.0.1:3389/callback'),
+    stagingChatGptClient,
+  ] : authClients;
   const second = env.TRAINER_SHARED_TEST_UID;
   if ((syntheticUids && env.APP_ENV !== 'development') || (second &&
     (env.APP_ENV !== 'staging' || second === uid || !/^[A-Za-z0-9_-]{1,128}$/.test(second)))) {
@@ -74,8 +103,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
       env.APP_ENV === 'production' && env.TRAINER_SHARED_GARMIN_ENABLED === '1'
         ? (await import('../lib/garmin/trainerWeb.js')).trainerGarminWeb(db, access) : null;
     const app = webOnly ? null : createTrainerMcpApp({
-      origin: config.origin, apiKey, authEmulator,
-      clients: JSON.parse(env.TRAINER_SHARED_MCP_CLIENTS_JSON), allowedUids,
+      origin: mcpOrigin, apiKey, authEmulator, clients: mcpClients, allowedUids,
       auth, store: db, sharedIdentity: access, fitnessStore, isFitnessError,
       readGarminActivities, readGarminRecovery, sharedNutritionTools: nutritionFlag === '1',
     });
@@ -88,22 +116,43 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     };
   }
   const getEngine = () => engine ??= startEngine().catch(error => { engine = undefined; throw error; });
+  const clearProxyHeaders = req => {
+    for (const name of ['x-trainer-workload', 'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto']) {
+      delete req.headers[name];
+    }
+  };
   // This handler must run before any body parser and use the inbound URL as sent by Vercel.
   const gateway = async (req, res, next) => {
     const prefix = '/trainer-shared';
-    if (!req.url.startsWith(prefix + '/')) return next();
+    if (!req.url.startsWith(prefix + '/')) {
+      const method = exposeStagingMcp && stagingMcpMethods.get(req.url.split('?', 1)[0]);
+      if (!method) return next();
+      res.set('Cache-Control', 'private, no-store');
+      if (req.get('host') !== new URL(mcpOrigin).host) return res.status(403).json({ error: 'invalid_host' });
+      if (req.method !== method && !(method === 'GET' && req.method === 'HEAD')) {
+        return res.status(405).set('Allow', method).end();
+      }
+      clearProxyHeaders(req);
+      try {
+        return (await getEngine()).app(req, res);
+      } catch {
+        console.error(JSON.stringify({ event: 'trainer_staging_mcp_unavailable' }));
+        return res.status(503).json({ error: 'service_unavailable' });
+      }
+    }
     res.set('Cache-Control', 'private, no-store');
     const path = req.url.slice(prefix.length);
     const web = path.startsWith('/web/');
     if (webOnly && !web) return res.status(404).json({ error: 'not_found' });
     try {
       await access.workload(req.get('x-trainer-workload'));
+      if (exposeStagingMcp && !web) return res.status(404).json({ error: 'not_found' });
       const mcp = await getEngine();
       if (!web && !mcp.paths.has(path.split('?', 1)[0])) return res.status(404).json({ error: 'not_found' });
       req.url = web ? path.slice(4) : path;
       // Use the configured external identity only after authenticated ingress.
       req.headers.host = new URL(config.origin).host;
-      for (const name of ['x-trainer-workload', 'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto']) delete req.headers[name];
+      clearProxyHeaders(req);
       return (web ? mcp.web : mcp.app)(req, res);
     } catch (error) {
       if (error instanceof FitnessError) return res.status(error.status).json({ error: error.code });

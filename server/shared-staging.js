@@ -22,11 +22,11 @@ export function validateSharedStaging(env, credential) {
   if (!sharedAccessConfig(env)) throw new Error('Shared Trainer gateway must be enabled');
 }
 
-export function createSharedStagingApp({ env, credential, auth, db, fieldValue }) {
+export function createSharedStagingApp({ env, credential, auth, db, fieldValue, exposeStagingMcp = false }) {
   validateSharedStaging(env, credential);
   const app = express();
   app.disable('x-powered-by');
-  const trainer = trainerSharedGateway({ env, auth, db });
+  const trainer = trainerSharedGateway({ env, auth, db, exposeStagingMcp });
   app.use(trainer);
   if (env.TRAINER_SHARED_WEB_ONLY !== '1') {
     app.use('/native-fitness/v1', nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnections: trainer.aiConnections }));
@@ -60,6 +60,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const firebase = initializeApp({ projectId: STAGING_PROJECT, credential: cert(credential) });
   const db = getFirestore(firebase);
   db.settings({ ignoreUndefinedProperties: true });
-  const app = createSharedStagingApp({ env, credential, auth: getAuth(firebase), db, fieldValue: FieldValue });
+  const app = createSharedStagingApp({ env, credential, auth: getAuth(firebase), db, fieldValue: FieldValue, exposeStagingMcp: true });
   app.listen(Number(env.PORT || 3001), '0.0.0.0');
 }
