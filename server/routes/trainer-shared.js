@@ -64,7 +64,9 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     throw new Error('Invalid shared Trainer test identity configuration');
   }
   const personal = privateStagingUid(env);
-  const allowedUids = new Set(syntheticUids ?? [uid, second, personal, verifiedStagingUid(env)].filter(Boolean));
+  const allowedUids = new Set(syntheticUids ?? [uid, second, personal].filter(Boolean));
+  const verifiedTester = verifiedStagingUid(env);
+  const mcpAllowedUids = verifiedTester ? new Set([...allowedUids, verifiedTester]) : allowedUids;
   const apiKey = env.TRAINER_SHARED_FIREBASE_WEB_API_KEY;
   if (env.APP_ENV === 'development' ? apiKey !== 'test-key' : !/^AIza[A-Za-z0-9_-]{35}$/.test(apiKey ?? '')) {
     throw new Error('Shared Trainer Firebase web API key required');
@@ -103,7 +105,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
       env.APP_ENV === 'production' && env.TRAINER_SHARED_GARMIN_ENABLED === '1'
         ? (await import('../lib/garmin/trainerWeb.js')).trainerGarminWeb(db, access) : null;
     const app = webOnly ? null : createTrainerMcpApp({
-      origin: mcpOrigin, apiKey, authEmulator, clients: mcpClients, allowedUids,
+      origin: mcpOrigin, apiKey, authEmulator, clients: mcpClients, allowedUids: mcpAllowedUids,
       auth, store: db, sharedIdentity: access, fitnessStore, isFitnessError,
       readGarminActivities, readGarminRecovery, sharedNutritionTools: nutritionFlag === '1',
     });

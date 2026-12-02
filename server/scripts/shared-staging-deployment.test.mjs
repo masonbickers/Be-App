@@ -54,14 +54,14 @@ test('staging exposes only the canonical MCP and OAuth routes, without unlocking
   const { default: express } = await import('express');
   const stagingOrigin = 'https://be-coach-staging.onrender.com';
   const canonicalHost = new URL(stagingOrigin).host;
-  let options;
+  let options, dashboardOptions;
   const auth = { app: { options: { projectId: project } } };
   const db = { projectId: project };
   const config = { env: { ...env, TRAINER_SHARED_TEST_UID: 'second-test', TRAINER_SHARED_PRIVATE_UID: 'private-tester',
     TRAINER_SHARED_VERIFIED_STAGING_UID: 'verified-tester' }, auth, db, exposeStagingMcp: true, loadEngine: async () => ({
     trainerMcpPaths: ['/mcp'],
     verifyFirebaseWebKey: async () => {},
-    createSharedDashboardApp: () => {},
+    createSharedDashboardApp: input => { dashboardOptions = input; },
     createTrainerMcpApp: input => {
       options = input;
       const engine = express();
@@ -106,6 +106,7 @@ test('staging exposes only the canonical MCP and OAuth routes, without unlocking
   assert.deepEqual(await discovery.json(), { url: '/.well-known/oauth-authorization-server', forwarded: null, workload: null });
   assert.equal(options.origin, stagingOrigin);
   assert.deepEqual([...options.allowedUids], ['synthetic-owner', 'second-test', 'private-tester', 'verified-tester']);
+  assert.deepEqual([...dashboardOptions.allowedUids], ['synthetic-owner', 'second-test', 'private-tester']);
   assert.deepEqual(options.clients.map(client => client.redirect_uris), [
     ['https://chatgpt.com/connector_platform_oauth_redirect'],
   ]);
