@@ -106,7 +106,8 @@ test('staging exposes only the canonical MCP and OAuth routes, without unlocking
   assert.deepEqual(await discovery.json(), { url: '/.well-known/oauth-authorization-server', forwarded: null, workload: null });
   assert.equal(options.origin, stagingOrigin);
   assert.deepEqual([...options.allowedUids], ['synthetic-owner', 'second-test', 'private-tester', 'verified-tester']);
-  assert.deepEqual([...dashboardOptions.allowedUids], ['synthetic-owner', 'second-test', 'private-tester']);
+  assert.deepEqual([...dashboardOptions.allowedUids], ['synthetic-owner', 'second-test', 'private-tester', 'verified-tester']);
+  assert.equal(dashboardOptions.allowedUids.has('unregistered-tester'), false);
   assert.deepEqual(options.clients.map(client => client.redirect_uris), [
     ['https://chatgpt.com/connector_platform_oauth_redirect'],
   ]);
