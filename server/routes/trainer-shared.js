@@ -51,6 +51,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     config.audience !== stagingMcpOrigin + '/trainer-shared' || config.origin === stagingMcpOrigin)) {
     throw new Error('Public MCP transport requires the isolated Be staging runtime');
   }
+  const appleSignIn = exposeStagingMcp && env.TRAINER_STAGING_MCP_APPLE_SIGN_IN === '1';
   const mcpOrigin = exposeStagingMcp ? stagingMcpOrigin : config.origin;
   const authClients = webOnly ? [] : JSON.parse(env.TRAINER_SHARED_MCP_CLIENTS_JSON);
   const mcpClients = exposeStagingMcp ? [
@@ -105,7 +106,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
         ? (await import('../lib/garmin/trainerWeb.js')).trainerGarminWeb(db, access) : null;
     const app = webOnly ? null : createTrainerMcpApp({
       origin: mcpOrigin, apiKey, authEmulator, clients: mcpClients, allowedUids,
-      auth, store: db, sharedIdentity: access, fitnessStore, isFitnessError,
+      auth, store: db, sharedIdentity: access, fitnessStore, isFitnessError, stagingAppleSignIn: appleSignIn,
       readGarminActivities, readGarminRecovery, sharedNutritionTools: nutritionFlag === '1',
     });
     const aiConnections = app?.locals.aiConnections;
@@ -126,11 +127,13 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
   const gateway = async (req, res, next) => {
     const prefix = '/trainer-shared';
     if (!req.url.startsWith(prefix + '/')) {
-      const method = exposeStagingMcp && stagingMcpMethods.get(req.url.split('?', 1)[0]);
-      if (!method) return next();
+      const path = req.url.split('?', 1)[0];
+      const method = exposeStagingMcp && stagingMcpMethods.get(path);
+      const appleHelper = appleSignIn && path.startsWith('/__/');
+      if (!method && !appleHelper) return next();
       res.set('Cache-Control', 'private, no-store');
       if (req.get('host') !== new URL(mcpOrigin).host) return res.status(403).json({ error: 'invalid_host' });
-      if (req.method !== method && !(method === 'GET' && req.method === 'HEAD')) {
+      if (method && req.method !== method && !(method === 'GET' && req.method === 'HEAD')) {
         return res.status(405).set('Allow', method).end();
       }
       clearProxyHeaders(req);
