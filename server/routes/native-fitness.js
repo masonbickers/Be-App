@@ -1,5 +1,5 @@
 import express from 'express';
-import { FitnessError, privateStagingUid, sharedAccess, sharedAccessConfig } from '../lib/fitness/access.js';
+import { FitnessError, privateStagingUid, sharedAccess, sharedAccessConfig, verifiedStagingUid } from '../lib/fitness/access.js';
 import { safeRecordId } from '../lib/fitness/receipts.js';
 import { sharedFitnessStore } from '../lib/fitness/store.js';
 import { completeNativeWorkout } from '../lib/fitness/nativeCompletion.js';
@@ -16,6 +16,7 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
   const personal = privateStagingUid(env);
   const allowed = new Set(syntheticUids ?? [
     env.TRAINER_SHARED_OWNER_UID, env.APP_ENV === 'staging' ? env.TRAINER_SHARED_TEST_UID : null, personal,
+    verifiedStagingUid(env),
   ].filter(Boolean));
   const access = sharedAccess({ config, auth, db });
   const stores = sharedFitnessStore(db, access);

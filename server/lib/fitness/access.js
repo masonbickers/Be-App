@@ -45,6 +45,17 @@ export function privateStagingUid(env) {
   return uid;
 }
 
+export function verifiedStagingUid(env) {
+  const uid = env.TRAINER_SHARED_VERIFIED_STAGING_UID;
+  if (uid === undefined || uid === '') return null;
+  if (env.APP_ENV !== 'staging' || env.FIREBASE_PROJECT_ID !== STAGING_PROJECT ||
+    env.TRAINER_SHARED_WEB_ONLY === '1' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid) ||
+    [env.TRAINER_SHARED_OWNER_UID, env.TRAINER_SHARED_TEST_UID, env.TRAINER_SHARED_PRIVATE_UID].includes(uid)) {
+    throw new Error('Invalid verified staging identity');
+  }
+  return uid;
+}
+
 export class FitnessError extends Error {
   constructor(status, code) {
     super(code);

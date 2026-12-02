@@ -1,6 +1,6 @@
 import { STAGING_PROJECT } from '../lib/deployment/environment.mjs';
 import { OAuth2Client } from 'google-auth-library';
-import { FitnessError, privateStagingUid, sharedAccess, sharedAccessConfig } from '../lib/fitness/access.js';
+import { FitnessError, privateStagingUid, sharedAccess, sharedAccessConfig, verifiedStagingUid } from '../lib/fitness/access.js';
 import { sharedFitnessStore } from '../lib/fitness/store.js';
 import { createActivityService } from '../lib/activities/activityService.mjs';
 import { firestoreActivityHistory } from '../lib/activities/firestoreActivityHistory.mjs';
@@ -64,7 +64,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     throw new Error('Invalid shared Trainer test identity configuration');
   }
   const personal = privateStagingUid(env);
-  const allowedUids = new Set(syntheticUids ?? [uid, second, personal].filter(Boolean));
+  const allowedUids = new Set(syntheticUids ?? [uid, second, personal, verifiedStagingUid(env)].filter(Boolean));
   const apiKey = env.TRAINER_SHARED_FIREBASE_WEB_API_KEY;
   if (env.APP_ENV === 'development' ? apiKey !== 'test-key' : !/^AIza[A-Za-z0-9_-]{35}$/.test(apiKey ?? '')) {
     throw new Error('Shared Trainer Firebase web API key required');
