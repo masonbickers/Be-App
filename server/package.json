@@ -16,12 +16,15 @@
     "test:plan-v2": "node scripts/plan-v2-smoke.js"
   },
   "dependencies": {
+    "@date-fns/tz": "^1.4.1",
+    "@trainer/mcp-engine": "file:vendor/trainer-mcp-engine-1.0.0.tgz",
     "axios": "^1.7.9",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "firebase-admin": "^13.0.0",
     "fit-encoder": "^0.1.5",
+    "google-auth-library": "10.9.1",
     "oauth-1.0a": "^2.2.6",
     "openai": "^4.68.4"
   },

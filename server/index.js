@@ -6,6 +6,8 @@ import OpenAI from "openai";
 import { fileURLToPath } from "url";
 
 import admin from "./admin.js";
+import { nativeFitnessRouter } from "./routes/native-fitness.js";
+import { trainerSharedGateway } from "./routes/trainer-shared.js";
 
 // Routes
 import analyseSessionRoute from "./routes/analyse-session.js";
@@ -32,6 +34,16 @@ export function createApp() {
 
   // ---------- Express setup ----------
   app.set("trust proxy", true);
+  if (process.env.TRAINER_SHARED_ENABLED && process.env.TRAINER_SHARED_ENABLED !== "0") {
+    const auth = admin.auth();
+    const db = admin.firestore();
+    const trainer = trainerSharedGateway({ env: process.env, auth, db });
+    app.use(trainer);
+    app.use("/native-fitness/v1", nativeFitnessRouter({
+      env: process.env, auth, db, getAiConnections: trainer.aiConnections,
+      fieldValue: admin.firestore.FieldValue,
+    }));
+  }
   app.use(express.json({ limit: "10mb" }));
   app.use(cors({ origin: true }));
 
