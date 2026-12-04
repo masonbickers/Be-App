@@ -34,6 +34,17 @@ export function sharedAccessConfig(env) {
   return { projectId: project[0], origin: origin.origin, audience, subject };
 }
 
+export function assistantPilotUids(env, nativeUids) {
+  const uids = new Set(nativeUids);
+  const relayUid = env.TRAINER_SHARED_APPLE_RELAY_UID;
+  if (!relayUid) return uids;
+  if (env.APP_ENV !== 'production' || !/^[A-Za-z0-9_-]{1,128}$/.test(relayUid) || uids.has(relayUid)) {
+    throw new Error('Invalid shared Trainer Apple relay identity configuration');
+  }
+  uids.add(relayUid);
+  return uids;
+}
+
 export class FitnessError extends Error {
   constructor(status, code) {
     super(code);

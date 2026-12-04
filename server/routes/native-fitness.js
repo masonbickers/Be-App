@@ -1,5 +1,5 @@
 import express from 'express';
-import { FitnessError, sharedAccess, sharedAccessConfig } from '../lib/fitness/access.js';
+import { assistantPilotUids, FitnessError, sharedAccess, sharedAccessConfig } from '../lib/fitness/access.js';
 import { safeRecordId } from '../lib/fitness/receipts.js';
 import { sharedFitnessStore } from '../lib/fitness/store.js';
 import { completeNativeWorkout } from '../lib/fitness/nativeCompletion.js';
@@ -14,6 +14,7 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
   if (auth.app?.options?.projectId !== config.projectId || db.projectId !== config.projectId) throw Error('Invalid native fitness project');
   if (syntheticUids && env.APP_ENV !== 'development') throw new Error('Synthetic users require emulators');
   const allowed = new Set(syntheticUids ?? [env.TRAINER_SHARED_OWNER_UID, env.APP_ENV === 'staging' ? env.TRAINER_SHARED_TEST_UID : null].filter(Boolean));
+  const allowedAssistantUids = assistantPilotUids(env, allowed);
   const access = sharedAccess({ config, auth, db });
   const stores = sharedFitnessStore(db, access);
   const router = express.Router();
@@ -44,7 +45,7 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
   router.use(express.json({ limit: '512kb' }));
   if (getAiConnections) {
     const manageConnections = async uid => {
-      if (!allowed.has(uid)) throw new FitnessError(403, 'not_enrolled');
+      if (!allowedAssistantUids.has(uid)) throw new FitnessError(403, 'not_enrolled');
       await access.enrolled(uid);
       const manager = await getAiConnections();
       if (!manager) throw new FitnessError(404, 'not_found');

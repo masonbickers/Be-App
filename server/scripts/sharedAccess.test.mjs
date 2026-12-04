@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { sharedAccess, sharedAccessConfig } from '../lib/fitness/access.js';
+import { assistantPilotUids, sharedAccess, sharedAccessConfig } from '../lib/fitness/access.js';
 
 const projectId = 'demo-trainer-shared';
 const env = { APP_ENV: 'development', TRAINER_SHARED_ENABLED: '1', FIREBASE_PROJECT_ID: projectId,
@@ -63,4 +63,17 @@ test('the canonical meal instant retains the selected local day across midnight 
   assert.equal(localMealInstant('2026-11-30', '10:00', 'America/New_York').toISOString(), '2026-11-30T15:00:00.000Z');
   assert.equal(localMealInstant('2026-07-01', '10:00', 'America/New_York').toISOString(), '2026-07-01T14:00:00.000Z');
   assert.throws(() => localMealInstant('2026-03-08', '02:30', 'America/New_York'), { code: 'invalid_local_time' });
+});
+
+test('production can add one exact relay UID to the assistant pilot without changing native write eligibility', () => {
+  const production = { APP_ENV: 'production' };
+  const ownerOnly = new Set(['owner']);
+  assert.deepEqual([...assistantPilotUids(production, ownerOnly)], ['owner']);
+  const withRelay = assistantPilotUids({ ...production, TRAINER_SHARED_APPLE_RELAY_UID: 'relay-user' }, ownerOnly);
+  assert.deepEqual([...withRelay], ['owner', 'relay-user']);
+  assert.equal(withRelay.has('other-user'), false);
+  assert.deepEqual([...ownerOnly], ['owner']);
+  for (const [appEnv, uid] of [['staging', 'relay-user'], ['production', '*'], ['production', 'owner']]) {
+    assert.throws(() => assistantPilotUids({ APP_ENV: appEnv, TRAINER_SHARED_APPLE_RELAY_UID: uid }, ownerOnly));
+  }
 });
