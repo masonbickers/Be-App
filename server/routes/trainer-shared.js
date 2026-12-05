@@ -27,6 +27,12 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, verifyWorkl
   if (env.APP_ENV === 'development' ? apiKey !== 'test-key' : !/^AIza[A-Za-z0-9_-]{35}$/.test(apiKey ?? '')) {
     throw new Error('Shared Trainer Firebase web API key required');
   }
+  const clients = JSON.parse(env.TRAINER_SHARED_MCP_CLIENTS_JSON);
+  const production = env.APP_ENV === 'production' && config.origin === 'https://admin.train-r.com';
+  const productionClient = production && clients.some(client => client.client_id === 'be-production-chatgpt') ? 'be-production-chatgpt' : undefined;
+  if (env.TRAINER_PRODUCTION_SELF_SERVE_ASSISTANTS === '1' && !productionClient) {
+    throw new Error('Self-service requires the registered production Be ChatGPT client');
+  }
   const access = sharedAccess({ config, auth, db, verifyWorkload });
   const fitnessStore = sharedFitnessStore(db, access);
   if (['TRAINER_SHARED_GARMIN_MCP_ENABLED', 'TRAINER_SHARED_GARMIN_RECOVERY_ENABLED',
@@ -42,7 +48,8 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, verifyWorkl
     if (!authEmulator) await verifyFirebaseWebKey({ ...config, apiKey }, env.TRAINER_SHARED_PROJECT_NUMBER);
     const app = createTrainerMcpApp({
       origin: config.origin, apiKey, authEmulator,
-      clients: JSON.parse(env.TRAINER_SHARED_MCP_CLIENTS_JSON), allowedUids,
+      clients, allowedUids, selfServiceClientId: productionClient, renewableRefresh: Boolean(productionClient),
+      productionAppleSignIn: Boolean(productionClient) && env.TRAINER_PRODUCTION_MCP_APPLE_SIGN_IN === '1',
       auth, store: db, sharedIdentity: access, fitnessStore, isFitnessError,
     });
     return { paths: new Set(trainerMcpPaths), app, aiConnections: app.locals.aiConnections };

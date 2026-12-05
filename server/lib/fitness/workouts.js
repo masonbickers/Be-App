@@ -37,7 +37,7 @@ function choices(snapshot, day) {
   })));
 }
 
-export function canonicalWorkouts(db, uid, planIds) {
+export function canonicalWorkouts(db, uid, planIds, { selfService = false } = {}) {
   const user = db.doc('users/' + uid);
   const drafts = user.collection('trainerWorkoutDrafts');
   const logs = user.collection('sessionLogs');
@@ -46,6 +46,15 @@ export function canonicalWorkouts(db, uid, planIds) {
   const read = (ref, tx) => tx ? tx.get(ref) : ref.get();
   async function sessions(day, tx) {
     const snapshots = await Promise.all(plans.map(ref => read(ref, tx)));
+    if (selfService) {
+      const owned = user.collection('plans');
+      const [active, recent] = await Promise.all([
+        read(owned.where('isActive', '==', true).limit(12), tx),
+        read(owned.orderBy('updatedAt', 'desc').limit(12), tx),
+      ]);
+      const unique = new Map([...recent.docs, ...snapshots, ...active.docs].map(snapshot => [snapshot.id, snapshot]));
+      return [...unique.values()].flatMap(snapshot => choices(snapshot, day));
+    }
     return snapshots.flatMap(snapshot => choices(snapshot, day));
   }
 
@@ -102,7 +111,9 @@ export function canonicalWorkouts(db, uid, planIds) {
   }
 
   async function assertNativeSession(tx, { planId, sessionKey, identity }) {
-    const plan = plans.find(ref => ref.id === planId);
+    const plan = selfService && safeRecordId(planId)
+      ? user.collection('plans').doc(planId)
+      : plans.find(ref => ref.id === planId);
     if (!plan) throw new FitnessError(409, 'workout-conflict');
     const snapshot = await tx.get(plan);
     if (!snapshot.exists) throw new FitnessError(409, 'workout-conflict');

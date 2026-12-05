@@ -37,10 +37,11 @@ export function createApp() {
   if (process.env.TRAINER_SHARED_ENABLED && process.env.TRAINER_SHARED_ENABLED !== "0") {
     const auth = admin.auth();
     const db = admin.firestore();
+    const selfServeAssistants = process.env.APP_ENV === "production" && process.env.TRAINER_PRODUCTION_SELF_SERVE_ASSISTANTS === "1";
     const trainer = trainerSharedGateway({ env: process.env, auth, db });
     app.use(trainer);
     app.use("/native-fitness/v1", nativeFitnessRouter({
-      env: process.env, auth, db, getAiConnections: trainer.aiConnections,
+      env: process.env, auth, db, getAiConnections: trainer.aiConnections, selfServeAssistants,
       fieldValue: admin.firestore.FieldValue,
     }));
   }

@@ -37,7 +37,11 @@ test('native API replays exactly once, rejects stale edits and completes the sam
   const enrollmentRef = db.doc('trainerPilotUsers/' + owner.uid);
   await enrollmentRef.set(enrollment);
   const app = express();
-  app.use(nativeFitnessRouter({ auth, db, fieldValue: FieldValue, env: {
+  app.use(nativeFitnessRouter({ auth, db, fieldValue: FieldValue, selfServeAssistants: true,
+    getAiConnections: async () => ({
+      setup: () => ({ clients: [], connections: [], endpoint: null }),
+      list: async () => ({ clients: [], connections: [], endpoint: null }),
+    }), env: {
     ...process.env, APP_ENV: 'development', FIREBASE_PROJECT_ID: project, TRAINER_SHARED_ENABLED: '1',
     TRAINER_SHARED_ORIGIN: 'http://127.0.0.1:3000', TRAINER_SHARED_WORKLOAD_AUDIENCE: 'fixture',
     TRAINER_SHARED_WORKLOAD_SUBJECT: '123456789012345678901', TRAINER_SHARED_OWNER_UID: owner.uid,
@@ -63,6 +67,48 @@ test('native API replays exactly once, rejects stale edits and completes the sam
     payload: { title: 'Watermelon', mealType: 'Snack', dateKey: day, calories: 120, protein: 2.4,
       carbs: 30.2, fat: 0.6, fibre: 1.6, servingText: '400 g', source: 'manual' } };
   assert.equal((await call('/meals', other.token, create)).status, 403);
+  const setup = { timezone: 'Asia/Makassar', sharedSavesVersion: 1 };
+  const legacySave = (uid, token) => fetch(
+    'http://' + process.env.FIRESTORE_EMULATOR_HOST + '/v1/projects/' + project +
+      '/databases/(default)/documents/users/' + uid + '/meals/legacy-save', {
+      method: 'PATCH', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: { title: { stringValue: 'Unaffected native meal' } } }),
+    });
+  if (process.env.BE_TEST_STAGING_RULES === '1') {
+    assert.equal((await legacySave(other.uid, other.token)).status, 200);
+    assert.equal((await legacySave(owner.uid, other.token)).status, 403);
+  }
+  assert.equal((await call('/ai-connections/enable', undefined, setup)).status, 401);
+  assert.equal((await call('/ai-connections/enable', other.token, { ...setup, uid: owner.uid })).status, 400);
+  const setupStatus = await fetch('http://127.0.0.1:' + server.address().port + '/ai-connections', {
+    headers: { Authorization: 'Bearer ' + other.token, 'X-Be-Shared-Saves': '1' },
+  });
+  assert.equal((await setupStatus.json()).setupRequired, true);
+  assert.equal((await call('/ai-connections/enable', other.token, setup)).status, 200);
+  assert.deepEqual(await (await call('/status', other.token)).json(), { shared: true });
+  if (process.env.BE_TEST_STAGING_RULES === '1') {
+    assert.equal((await legacySave(other.uid, other.token)).status, 403);
+  }
+  assert.equal((await call('/meals', other.token, create)).status, 200);
+  assert.equal((await db.doc(`users/${owner.uid}/meals/${mealId}`).get()).exists, false);
+  const otherPlan = db.doc(`users/${other.uid}/plans/self-service-plan`);
+  await otherPlan.set({ isActive: true, startDateKey: day, weeks: [{ days: [{ day: 'Mon',
+    sessions: [{ id: 'other-row', title: 'Strength', blocks: [{ items: [{ name: 'Row', sets: 3 }] }] }],
+  }] }] });
+  const otherStore = await sharedFitnessStore(db, { enrolled: async (uid, tx) => {
+    const ref = db.doc('trainerPilotUsers/' + uid);
+    return (await (tx ? tx.get(ref) : ref.get())).data();
+  } })(other.uid);
+  const otherSession = (await otherStore.workout(day)).session;
+  assert.equal(otherSession.planId, otherPlan.id);
+  const sets = [{ exerciseId: otherSession.exercises[0].id, setNumber: 1, reps: 8, completed: true }];
+  const draft = { sessionKey: otherSession.sessionKey, planVersion: otherSession.version, expectedVersion: 0, sets };
+  const saveSets = () => otherStore.mutation('mcp:record_workout_sets', draft, 'self-service-set',
+    tx => otherStore.saveWorkout(tx, day, draft));
+  assert.deepEqual(await saveSets(), await saveSets());
+  assert.equal((await otherStore.workout(day)).log.sets[0].reps, 8);
+  assert.equal((await db.doc(`users/${owner.uid}/trainerWorkoutDrafts/${otherSession.sessionKey}`).get()).exists, false);
+
   const disk = new Map();
   const storage = { getItem: async key => disk.get(key), setItem: async (key, value) => disk.set(key, value) };
   let loseReply = true;
