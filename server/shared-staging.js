@@ -58,10 +58,11 @@ export function createSharedStagingApp({ env, credential, auth, db, fieldValue, 
     app.use('/nutrition-widget/v1', nutritionWidgetRouter(widget, access.verify));
     afterFitnessCommit = (uid, operation) => mealOperations.has(operation) ? widget.notify(uid) : undefined;
   }
-  const trainer = trainerSharedGateway({ env, auth, db, exposeStagingMcp, afterFitnessCommit });
+  const selfServeAssistants = exposeStagingMcp && env.TRAINER_STAGING_SELF_SERVE_ASSISTANTS === '1';
+  const trainer = trainerSharedGateway({ env, auth, db, exposeStagingMcp, afterFitnessCommit, selfServeAssistants });
   app.use(trainer);
   if (env.TRAINER_SHARED_WEB_ONLY !== '1') {
-    app.use('/native-fitness/v1', nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnections: trainer.aiConnections }));
+    app.use('/native-fitness/v1', nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnections: trainer.aiConnections, selfServeAssistants }));
   }
 
   const ready = createReadiness({

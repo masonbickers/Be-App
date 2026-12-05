@@ -43,9 +43,12 @@ test("staging discovery, refresh rotation, cross-client isolation, restart, and 
   let now = 1_800_000_000_000;
   t.mock.method(Date, "now", () => now);
   const store = transactionalStore();
-  const sharedIdentity = { isEnrolled: async () => true, enrolled: async () => ({
-    enabled: true, writesViaService: true, timezone: "Asia/Makassar",
-  }) };
+  let selfServiceEnabled = false;
+  const sharedIdentity = {
+    isEnrolled: async uid => uid !== "self-serve-account" || selfServiceEnabled,
+    enrolled: async uid => ({ enabled: true, writesViaService: true, timezone: "Asia/Makassar",
+      selfService: uid === "self-serve-account" && selfServiceEnabled }),
+  };
   const shared = await import("../lib/fitness/store.js");
   const server = createServer();
   await new Promise((resolve, reject) => {
@@ -63,7 +66,7 @@ test("staging discovery, refresh rotation, cross-client isolation, restart, and 
   function start(renewableRefresh = true) {
     if (app) server.removeListener("request", app);
     app = createTrainerMcpApp({ origin, store, clients, renewableRefresh, apiKey: "test",
-      authEmulator: "127.0.0.1:9099", allowedUids: new Set(["owner", "other-account"]),
+      authEmulator: "127.0.0.1:9099", allowedUids: new Set(["owner", "other-account"]), selfServiceClientId: "chatgpt",
       auth: { getUser: async () => ({ disabled: false }) }, log() {},
       sharedIdentity, fitnessStore: shared.sharedFitnessStore(store, sharedIdentity),
       isFitnessError: error => error?.name === "Error" && Number.isInteger(error.status),
@@ -84,16 +87,16 @@ test("staging discovery, refresh rotation, cross-client isolation, restart, and 
   const create = (access, kcal = 120) => rpc(access, "tools/call", {
     name: "create_meal", arguments: { request_id: "retry-across-refresh", meal: { ...meal, kcal } },
   });
-  async function issue(scopes, uid = "owner") {
+  async function issue(scopes, uid = "owner", clientId = "chatgpt", expected = 200) {
     const code = secret();
     const verifier = secret();
     await store.collection("trainerMcpCodes").doc(digest(code)).create({
-      uid, authTime: Math.floor(now / 1000), clientId: "chatgpt", redirectUri,
+      uid, authTime: Math.floor(now / 1000), clientId, redirectUri,
       challenge: Buffer.from(digest(verifier), "hex").toString("base64url"), scopes, resource, expiresAt: now + 120_000,
     });
-    const response = await token({ client_id: "chatgpt", grant_type: "authorization_code", code,
+    const response = await token({ client_id: clientId, grant_type: "authorization_code", code,
       code_verifier: verifier, redirect_uri: redirectUri, resource });
-    assert.equal(response.status, 200);
+    assert.equal(response.status, expected);
     return response.json();
   }
 
@@ -112,6 +115,17 @@ test("staging discovery, refresh rotation, cross-client isolation, restart, and 
     state: "test", scope: "offline_access meals:read", resource }));
   assert.equal(authorization.status, 200);
   assert.match(await authorization.text(), /Keep this connection active/);
+
+  await issue(["meals:read"], "self-serve-account", "chatgpt", 400);
+  selfServiceEnabled = true;
+  await issue(["meals:read"], "self-serve-account", "other-client", 400);
+  const selfServe = await issue(["meals:read", "meals:write", "offline_access"], "self-serve-account");
+  const selfServeMeal = (await (await create(selfServe.access_token)).json()).result.structuredContent;
+  assert.ok(selfServeMeal.id);
+  assert.equal((await (await create(selfServe.access_token)).json()).result.structuredContent.id, selfServeMeal.id);
+  selfServiceEnabled = false;
+  assert.equal((await verify(selfServe.access_token)).status, 401);
+  assert.equal((await refresh(selfServe.refresh_token)).status, 400);
 
   const original = await issue(["meals:read", "meals:write", "offline_access"]);
   assert.equal(original.expires_in, 3600);

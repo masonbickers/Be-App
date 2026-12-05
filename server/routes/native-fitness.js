@@ -1,5 +1,6 @@
 import express from 'express';
 import { FitnessError, privateStagingUid, sharedAccess, sharedAccessConfig, verifiedStagingUid } from '../lib/fitness/access.js';
+import { enrollAssistantAccount } from '../lib/fitness/assistantEnrollment.js';
 import { safeRecordId } from '../lib/fitness/receipts.js';
 import { sharedFitnessStore } from '../lib/fitness/store.js';
 import { completeNativeWorkout } from '../lib/fitness/nativeCompletion.js';
@@ -8,10 +9,11 @@ import { changeWorkout } from '../lib/fitness/nativeChanges.js';
 
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 
-export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnections, syntheticUids }) {
+export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnections, syntheticUids, selfServeAssistants = false }) {
   const config = sharedAccessConfig(env);
   if (!config) return null;
   if (auth.app?.options?.projectId !== config.projectId || db.projectId !== config.projectId) throw Error('Invalid native fitness project');
+  if (selfServeAssistants && !['staging', 'development'].includes(env.APP_ENV)) throw new Error('Self-service rollout is staging only');
   if (syntheticUids && env.APP_ENV !== 'development') throw new Error('Synthetic users require emulators');
   const personal = privateStagingUid(env);
   const allowed = new Set(syntheticUids ?? [
@@ -46,23 +48,42 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
       return res.status(503).json({ code: 'service_unavailable' });
     }
   };
+  // Turning off enrollment must preserve saves for accounts already migrated.
+  const supportsEnrolledAccounts = env.APP_ENV === 'staging' || selfServeAssistants;
   async function pilot(uid) {
-    if (!allowed.has(uid)) return false;
+    if (!allowed.has(uid) && !supportsEnrolledAccounts) return false;
     const enrollment = (await db.doc('trainerPilotUsers/' + uid).get()).data();
-    return enrollment?.enabled === true && enrollment.writesViaService === true;
+    return enrollment?.enabled === true && enrollment.writesViaService === true &&
+      (allowed.has(uid) || enrollment.selfService === true);
   }
   const core = fn => handler(fn, { allowDeferredVerification: true });
   router.get('/status', core(async uid => ({ shared: await pilot(uid) })));
   router.use(express.json({ limit: '512kb' }));
   if (getAiConnections) {
-    const manageConnections = async uid => {
-      if (!allowed.has(uid)) throw new FitnessError(403, 'not_enrolled');
-      await access.enrolled(uid);
-      const manager = await getAiConnections();
-      if (!manager) throw new FitnessError(404, 'not_found');
-      return manager;
-    };
-    router.get('/ai-connections', handler(async uid => (await manageConnections(uid)).list(uid)));
+    async function manager() {
+      const connections = await getAiConnections();
+      if (!connections) throw new FitnessError(404, 'not_found');
+      return connections;
+    }
+    async function manageConnections(uid) {
+      if (!allowed.has(uid) && !supportsEnrolledAccounts) throw new FitnessError(403, 'not_enrolled');
+      const enrollment = await access.enrolled(uid);
+      if (!allowed.has(uid) && enrollment.selfService !== true) throw new FitnessError(403, 'not_enrolled');
+      return manager();
+    }
+    router.get('/ai-connections', handler(async (uid, req) => {
+      if (!selfServeAssistants || req.get('x-be-shared-saves') !== '1') return (await manageConnections(uid)).list(uid);
+      const enrollment = (await db.doc('trainerPilotUsers/' + uid).get()).data();
+      if (enrollment && enrollment.enabled !== true) throw new FitnessError(403, 'not_enrolled');
+      const active = await pilot(uid);
+      const connections = await manager();
+      const payload = active || allowed.has(uid) ? await connections.list(uid) : connections.setup();
+      return { ...payload, setupRequired: !active };
+    }));
+    if (selfServeAssistants) router.post('/ai-connections/enable', handler(async (uid, req) => {
+      await manager();
+      return enrollAssistantAccount(db, uid, req.body);
+    }));
     router.post('/ai-connections/revoke', handler(async (uid, req) => {
       const manager = await manageConnections(uid);
       const { id } = req.body ?? {};
@@ -71,7 +92,7 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
     }));
   }
   router.post('/meals', core(async (uid, req) => {
-    if (!allowed.has(uid)) throw new FitnessError(403, 'not_enrolled');
+    if (!allowed.has(uid) && !await pilot(uid)) throw new FitnessError(403, 'not_enrolled');
     const { id, requestId, action, baseline = null, payload = null } = req.body ?? {};
     if ((baseline != null && (typeof baseline !== 'string' || baseline.length > 20000)) ||
       !['create', 'correct', 'void', 'bali'].includes(action) || !safeRecordId(id)) throw new FitnessError(400, 'invalid_meal_command');
@@ -80,7 +101,7 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
     return fitness.mutation('native:meal:' + action, command, requestId, tx => fitness.nativeMeal(tx, command));
   }));
   router.post('/workouts/complete', core(async (uid, req) => {
-    if (!allowed.has(uid)) throw new FitnessError(403, 'not_enrolled');
+    if (!allowed.has(uid) && !await pilot(uid)) throw new FitnessError(403, 'not_enrolled');
     const { draftId, sessionKey = null, planId = null, identity = {}, activity, completion, completedAtMs } = req.body ?? {};
     if (!safeRecordId(draftId) || (sessionKey !== null && (!safeRecordId(sessionKey) || !safeRecordId(planId))) ||
       !Number.isSafeInteger(completedAtMs) || completedAtMs < Date.UTC(2000, 0, 1) || completedAtMs > Date.now() + 86400000 ||
@@ -91,7 +112,7 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
       tx => completeNativeWorkout({ db, tx, uid, command, fitness, fieldValue }));
   }));
   router.post('/workouts/change', core(async (uid, req) => {
-    if (!allowed.has(uid)) throw new FitnessError(403, 'not_enrolled');
+    if (!allowed.has(uid) && !await pilot(uid)) throw new FitnessError(403, 'not_enrolled');
     const { requestId, action, sessionKey = null, planId = null, id = null, expectedLog = null,
       expectedRecord = null, identity = {}, changes = {} } = req.body ?? {};
     const version = value => value === null || (typeof value === 'string' && /^\d+:\d{1,9}$/.test(value));

@@ -28,7 +28,7 @@ const stagingChatGptClient = {
   token_endpoint_auth_method: 'none',
 };
 
-export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin, afterFitnessCommit, exposeStagingMcp = false, verifyWorkload = verifyGoogleWorkload, loadEngine = async () => ({
+export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin, afterFitnessCommit, selfServeAssistants = false, exposeStagingMcp = false, verifyWorkload = verifyGoogleWorkload, loadEngine = async () => ({
   ...await import('@trainer/mcp-engine'), ...await import('@trainer/mcp-engine/routes'),
   ...await import('@trainer/mcp-engine/dashboard'), ...await import('@trainer/mcp-engine/environment'),
 }) }) {
@@ -51,6 +51,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     config.audience !== stagingMcpOrigin + '/trainer-shared' || config.origin === stagingMcpOrigin)) {
     throw new Error('Public MCP transport requires the isolated Be staging runtime');
   }
+  if (selfServeAssistants && !exposeStagingMcp) throw new Error('Self-service rollout requires Be staging');
   const appleSignIn = exposeStagingMcp && env.TRAINER_STAGING_MCP_APPLE_SIGN_IN === '1';
   const mcpOrigin = exposeStagingMcp ? stagingMcpOrigin : config.origin;
   const authClients = webOnly ? [] : JSON.parse(env.TRAINER_SHARED_MCP_CLIENTS_JSON);
@@ -107,7 +108,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     const app = webOnly ? null : createTrainerMcpApp({
       origin: mcpOrigin, apiKey, authEmulator, clients: mcpClients, allowedUids,
       auth, store: db, sharedIdentity: access, fitnessStore, isFitnessError, stagingAppleSignIn: appleSignIn,
-      renewableRefresh: exposeStagingMcp,
+      renewableRefresh: exposeStagingMcp, selfServiceClientId: exposeStagingMcp ? stagingChatGptClient.client_id : undefined,
       readGarminActivities, readGarminRecovery, sharedNutritionTools: nutritionFlag === '1',
     });
     const aiConnections = app?.locals.aiConnections;

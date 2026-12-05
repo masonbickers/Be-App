@@ -14,7 +14,7 @@ export function sharedFitnessStore(db, access, afterCommit) {
     // Validate the server-managed timezone before accepting any commands.
     new Intl.DateTimeFormat('en', { timeZone: zone });
     const meal = canonicalMeals(db, uid, zone);
-    const workout = canonicalWorkouts(db, uid, enrollment.planIds);
+    const workout = canonicalWorkouts(db, uid, enrollment.planIds, { selfService: enrollment.selfService === true });
     const { readProfile, nutritionTargets, updateNutritionTargets } = canonicalNutritionTargets(db, uid);
     const { logExpenditure, expenditureForDay } = canonicalExpenditure(db, uid, zone);
     const readMeasurements = canonicalMeasurements(db, uid, zone);
@@ -47,7 +47,7 @@ export function sharedFitnessStore(db, access, afterCommit) {
       mutation: fitnessMutation(db, uid, async tx => {
         const updated = await access.enrolled(uid, tx);
         if (updated.writesViaService !== true) throw new FitnessError(409, 'legacy_writes_enabled');
-        if (updated.timezone !== zone || JSON.stringify(updated.planIds ?? []) !== JSON.stringify(enrollment.planIds ?? [])) {
+        if (updated.timezone !== zone || updated.selfService !== enrollment.selfService || JSON.stringify(updated.planIds ?? []) !== JSON.stringify(enrollment.planIds ?? [])) {
           throw new FitnessError(409, 'enrollment_changed');
         }
       }, afterCommit),
