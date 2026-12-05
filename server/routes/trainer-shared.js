@@ -107,6 +107,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     const app = webOnly ? null : createTrainerMcpApp({
       origin: mcpOrigin, apiKey, authEmulator, clients: mcpClients, allowedUids,
       auth, store: db, sharedIdentity: access, fitnessStore, isFitnessError, stagingAppleSignIn: appleSignIn,
+      renewableRefresh: exposeStagingMcp,
       readGarminActivities, readGarminRecovery, sharedNutritionTools: nutritionFlag === '1',
     });
     const aiConnections = app?.locals.aiConnections;
