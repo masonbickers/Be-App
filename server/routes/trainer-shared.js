@@ -28,7 +28,7 @@ const stagingChatGptClient = {
   token_endpoint_auth_method: 'none',
 };
 
-export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin, exposeStagingMcp = false, verifyWorkload = verifyGoogleWorkload, loadEngine = async () => ({
+export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin, afterFitnessCommit, exposeStagingMcp = false, verifyWorkload = verifyGoogleWorkload, loadEngine = async () => ({
   ...await import('@trainer/mcp-engine'), ...await import('@trainer/mcp-engine/routes'),
   ...await import('@trainer/mcp-engine/dashboard'), ...await import('@trainer/mcp-engine/environment'),
 }) }) {
@@ -72,7 +72,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     throw new Error('Shared Trainer Firebase web API key required');
   }
   const access = sharedAccess({ config, auth, db, verifyWorkload });
-  const fitnessStore = sharedFitnessStore(db, access);
+  const fitnessStore = sharedFitnessStore(db, access, exposeStagingMcp ? afterFitnessCommit : undefined);
   const garminMcpFlag = env.TRAINER_SHARED_GARMIN_MCP_ENABLED ?? '0';
   if (!['0', '1'].includes(garminMcpFlag)) throw new Error('Invalid shared Trainer Garmin MCP flag');
   const garminActivity = !webOnly && garminMcpFlag === '1'

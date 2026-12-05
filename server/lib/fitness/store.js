@@ -6,7 +6,7 @@ import { canonicalNutritionTargets, profileTargets } from './nutritionTargets.js
 import { canonicalExpenditure } from './expenditure.js';
 import { canonicalMeasurements } from './measurements.js';
 
-export function sharedFitnessStore(db, access) {
+export function sharedFitnessStore(db, access, afterCommit) {
   return async uid => {
     const enrollment = await access.enrolled(uid);
     const zone = enrollment.timezone;
@@ -50,7 +50,7 @@ export function sharedFitnessStore(db, access) {
         if (updated.timezone !== zone || JSON.stringify(updated.planIds ?? []) !== JSON.stringify(enrollment.planIds ?? [])) {
           throw new FitnessError(409, 'enrollment_changed');
         }
-      }),
+      }, afterCommit),
       async daily(day) {
         return daySummary(day, await readProfile());
       },

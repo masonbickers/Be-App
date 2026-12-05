@@ -5,9 +5,16 @@ import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { STAGING_PROJECT, deploymentMetadata } from './lib/deployment/environment.mjs';
 import { createReadiness, firebaseReadinessProbes } from './lib/deployment/readiness.mjs';
-import { sharedAccessConfig } from './lib/fitness/access.js';
+import { privateStagingUid, sharedAccess, sharedAccessConfig, verifiedStagingUid } from './lib/fitness/access.js';
 import { nativeFitnessRouter } from './routes/native-fitness.js';
 import { trainerSharedGateway } from './routes/trainer-shared.js';
+
+import { sharedFitnessStore } from './lib/fitness/store.js';
+import { createNutritionWidget, nutritionWidgetSnapshot } from './lib/fitness/nutritionWidget.js';
+import { stagingWidgetPush } from './lib/fitness/widgetPush.js';
+import { nutritionWidgetRouter } from './routes/nutrition-widget.js';
+
+const mealOperations = new Set(['mcp:create_meal', 'mcp:correct_meal', 'mcp:delete_meal', 'mcp:restore_meal']);
 
 const runtimeEmail = 'be-coach-staging@' + STAGING_PROJECT + '.iam.gserviceaccount.com';
 
@@ -26,7 +33,32 @@ export function createSharedStagingApp({ env, credential, auth, db, fieldValue, 
   validateSharedStaging(env, credential);
   const app = express();
   app.disable('x-powered-by');
-  const trainer = trainerSharedGateway({ env, auth, db, exposeStagingMcp });
+  const push = exposeStagingMcp ? stagingWidgetPush(env) : null;
+  let afterFitnessCommit;
+  if (push) {
+    const access = sharedAccess({ config: sharedAccessConfig(env), auth, db });
+    const stores = sharedFitnessStore(db, access);
+    const allowed = new Set([
+      env.TRAINER_SHARED_OWNER_UID, env.TRAINER_SHARED_TEST_UID, privateStagingUid(env), verifiedStagingUid(env),
+    ].filter(Boolean));
+    const widget = createNutritionWidget({
+      db,
+      push,
+      account: uid => auth.getUser(uid),
+      enabled: async uid => allowed.has(uid) && await access.isEnrolled(uid),
+      snapshot: async uid => {
+        const { timezone } = await access.enrolled(uid);
+        const now = Date.now();
+        const day = new Intl.DateTimeFormat('en-CA', {
+          timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+        }).format(now);
+        return nutritionWidgetSnapshot(await (await stores(uid)).daily(day), day, now);
+      },
+    });
+    app.use('/nutrition-widget/v1', nutritionWidgetRouter(widget, access.verify));
+    afterFitnessCommit = (uid, operation) => mealOperations.has(operation) ? widget.notify(uid) : undefined;
+  }
+  const trainer = trainerSharedGateway({ env, auth, db, exposeStagingMcp, afterFitnessCommit });
   app.use(trainer);
   if (env.TRAINER_SHARED_WEB_ONLY !== '1') {
     app.use('/native-fitness/v1', nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnections: trainer.aiConnections }));
