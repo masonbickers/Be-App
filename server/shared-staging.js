@@ -11,7 +11,7 @@ import { trainerSharedGateway } from './routes/trainer-shared.js';
 
 import { sharedFitnessStore } from './lib/fitness/store.js';
 import { createNutritionWidget, nutritionWidgetSnapshot } from './lib/fitness/nutritionWidget.js';
-import { stagingWidgetPush } from './lib/fitness/widgetPush.js';
+import { loadStagingWidgetPushKey, stagingWidgetPush } from './lib/fitness/widgetPush.js';
 import { nutritionWidgetRouter } from './routes/nutrition-widget.js';
 
 const mealOperations = new Set(['mcp:create_meal', 'mcp:correct_meal', 'mcp:delete_meal', 'mcp:restore_meal']);
@@ -89,6 +89,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     throw new Error('Supply the dedicated staging Firebase JSON in Render environment variables');
   }
   validateSharedStaging(env, credential);
+  await loadStagingWidgetPushKey(env, credential);
   const firebase = initializeApp({ projectId: STAGING_PROJECT, credential: cert(credential) });
   const db = getFirestore(firebase);
   db.settings({ ignoreUndefinedProperties: true });

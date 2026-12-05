@@ -1,9 +1,31 @@
 import { createPrivateKey, sign } from 'node:crypto';
 import { connect } from 'node:http2';
+import { GoogleAuth } from 'google-auth-library';
+import { STAGING_PROJECT } from '../deployment/environment.mjs';
 
 const topic = 'com.bickers.beapp.staging.push-type.widgets';
 const payload = JSON.stringify({ aps: { 'content-changed': true } });
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+export async function loadStagingWidgetPushKey(env, credential) {
+  if (env.TRAINER_STAGING_WIDGET_PUSH !== '1' || env.TRAINER_WIDGET_APNS_PRIVATE_KEY) return;
+  if (env.APP_ENV !== 'staging' || credential.project_id !== STAGING_PROJECT) {
+    throw new Error('Widget push key is restricted to Be Staging');
+  }
+  const auth = new GoogleAuth({
+    credentials: credential,
+    scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+  });
+  const resource = 'projects/' + STAGING_PROJECT + '/secrets/TRAINER_WIDGET_APNS_PRIVATE_KEY/versions/latest:access';
+  try {
+    const response = await auth.request({ url: 'https://secretmanager.googleapis.com/v1/' + resource, timeout: 5000 });
+    const data = response.data?.payload?.data;
+    if (typeof data !== 'string' || !data) throw new Error('Invalid Secret Manager response');
+    env.TRAINER_WIDGET_APNS_PRIVATE_KEY = Buffer.from(data, 'base64').toString('utf8');
+  } catch {
+    throw new Error('Could not access the staging widget push key in Secret Manager');
+  }
+}
 
 export function stagingWidgetPush(env) {
   if (env.TRAINER_STAGING_WIDGET_PUSH !== '1') return null;
