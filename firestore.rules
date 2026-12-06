@@ -1,0 +1,186 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function signedIn() {
+      return request.auth != null && (
+        request.auth.token.firebase.sign_in_provider != 'password' ||
+        request.auth.token.email_verified == true
+      );
+    }
+
+    function accountOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    /* WAITLIST (public landing page) */
+    match /waitlist/{docId} {
+      allow create: if true;
+      allow read, update, delete: if false;
+    }
+
+    /* ACCOUNT TYPE DOCS */
+    match /userRoles/{uid} {
+      allow read, create, update, delete: if isSelf(uid);
+    }
+
+    /* COACH PROFILE DOCS */
+    match /coaches/{uid} {
+      allow read, create, update, delete: if isSelf(uid);
+    }
+
+    /* COACH-OWNED ATHLETE LINKS */
+    match /coachUsers/{docId} {
+      allow read: if signedIn() && (
+        resource.data.coachUid == request.auth.uid ||
+        resource.data.athleteUid == request.auth.uid ||
+        (
+          request.auth.token.email != null &&
+          resource.data.athleteEmail == request.auth.token.email
+        )
+      );
+
+      allow create: if signedIn()
+        && request.resource.data.coachUid == request.auth.uid
+        && request.resource.data.athleteEmail is string
+        && request.resource.data.athleteName is string;
+
+      allow update: if signedIn() && (
+        resource.data.coachUid == request.auth.uid ||
+        (
+          request.auth.token.email != null &&
+          resource.data.athleteEmail == request.auth.token.email &&
+          (resource.data.athleteUid == null || resource.data.athleteUid == request.auth.uid) &&
+          request.resource.data.coachUid == resource.data.coachUid &&
+          request.resource.data.coachEmail == resource.data.coachEmail &&
+          request.resource.data.athleteEmail == resource.data.athleteEmail &&
+          request.resource.data.athleteUid == request.auth.uid
+        )
+      );
+
+      allow delete: if signedIn()
+        && resource.data.coachUid == request.auth.uid;
+    }
+
+    /* USERNAMES */
+    match /usernames/{username} {
+      allow get: if true;
+      allow list: if false;
+
+      allow create: if request.auth != null
+        && !exists(/databases/$(db)/documents/usernames/$(username))
+        && request.resource.data.uid == request.auth.uid;
+
+      allow update: if false;
+
+      allow delete: if signedIn()
+        && resource.data.uid == request.auth.uid;
+    }
+
+    /* USERS + SUBCOLLECTIONS */
+    match /users/{uid} {
+      allow read, update, delete: if isSelf(uid);
+      allow create: if accountOwner(uid);
+
+      match /workoutTemplates/{templateId} {
+        allow read, create, update, delete: if isSelf(uid);
+      }
+
+      match /workoutLogs/{logId} {
+        allow read, create, update, delete: if isSelf(uid);
+      }
+
+      match /stats/{statsDocId} {
+        allow read, write: if isSelf(uid);
+      }
+
+      /* STRENGTH EXERCISE TRACKING */
+      match /strengthExerciseProgress/{exerciseKey} {
+        allow read, write: if isSelf(uid);
+
+        match /entries/{entryId} {
+          allow read, write: if isSelf(uid);
+        }
+      }
+
+      function usesSharedFitnessWrites() {
+        let enrollment = /databases/$(db)/documents/trainerPilotUsers/$(uid);
+        return exists(enrollment) && get(enrollment).data.get('writesViaService', false) == true;
+      }
+
+      /* GENERAL USER SUBCOLLECTION DOCS */
+      match /{subcol}/{docId} {
+        allow read, write: if isSelf(uid)
+          && !(subcol in ['trainerWorkoutDrafts', 'meals', 'sessionLogs', 'trainSessions', 'plans']);
+      }
+
+      match /plans/{planId} {
+        allow read: if isSelf(uid);
+        allow create: if isSelf(uid) && !request.resource.data.keys().hasAny(['programmeSchema']);
+        allow update: if isSelf(uid) && !resource.data.keys().hasAny(['programmeSchema'])
+          && !request.resource.data.keys().hasAny(['programmeSchema']);
+        allow delete: if isSelf(uid) && !resource.data.keys().hasAny(['programmeSchema']);
+      }
+
+      match /{fitnessCollection}/{recordId} {
+        allow read: if isSelf(uid) && fitnessCollection in ['meals', 'sessionLogs', 'trainSessions'];
+        allow write: if isSelf(uid) && fitnessCollection in ['meals', 'sessionLogs', 'trainSessions']
+          && !usesSharedFitnessWrites()
+          && (fitnessCollection == 'meals' || !exists(/databases/$(db)/documents/trainerProgrammeOwners/$(uid)));
+      }
+    }
+
+    /* PUBLIC PROFILES */
+    match /public_profiles/{uid} {
+      allow read: if true;
+
+      allow create, update: if isSelf(uid)
+        && request.resource.data.uid == uid;
+
+      allow delete: if isSelf(uid)
+        && resource.data.uid == uid;
+    }
+
+    /* ACTIVITIES + LIKES */
+    match /activities/{activityId} {
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid;
+
+      allow update, delete: if signedIn()
+        && resource.data.uid == request.auth.uid;
+
+      match /likes/{likeUid} {
+        allow read: if true;
+
+        allow create: if signedIn()
+          && request.auth.uid == likeUid
+          && !exists(/databases/$(db)/documents/activities/$(activityId)/likes/$(likeUid));
+
+        allow delete: if signedIn()
+          && request.auth.uid == likeUid
+          && exists(/databases/$(db)/documents/activities/$(activityId)/likes/$(likeUid));
+
+        allow update: if false;
+      }
+    }
+
+    /* RUN PLANS */
+    match /runPlans/{planId} {
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid;
+
+      allow read: if signedIn()
+        && request.auth.uid == resource.data.userId;
+
+      allow update, delete: if signedIn()
+        && request.auth.uid == resource.data.userId;
+    }
+  }
+}

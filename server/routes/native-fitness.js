@@ -80,6 +80,18 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
       return manager.revoke(uid, id);
     }));
   }
+  if (env.APP_ENV === 'production' && env.FIREBASE_PROJECT_ID === 'be-app-5cdd1' &&
+      env.TRAINER_PRODUCTION_PROGRAMMES === '1') {
+    router.post('/programmes/move', handler(async (uid, req) => {
+      if (!await pilot(uid)) throw new FitnessError(403, 'not_enrolled');
+      const { planId, sessionKey, expectedRevision, day, requestId } = req.body ?? {};
+      if (!safeRecordId(planId) || !safeRecordId(sessionKey) || !Number.isSafeInteger(expectedRevision) ||
+          typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new FitnessError(400, 'invalid_request');
+      const store = await stores(uid);
+      const command = {planId, sessionKey, expectedRevision, day};
+      return store.mutation('native:programme_move', command, requestId, tx => store.editProgramme(tx, command));
+    }));
+  }
   router.post('/meals', handler(async (uid, req) => {
     if (!allowed.has(uid) && !await pilot(uid)) throw new FitnessError(403, 'not_enrolled');
     const { id, requestId, action, baseline = null, payload = null } = req.body ?? {};

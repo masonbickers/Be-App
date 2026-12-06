@@ -63,9 +63,9 @@ test("staging discovery, refresh rotation, cross-client isolation, restart, and 
     client_id, client_name: client_id, redirect_uris: [redirectUri], token_endpoint_auth_method: "none",
   }));
   let app;
-  function start(renewableRefresh = true) {
+  function start(renewableRefresh = true, programmeManagement = renewableRefresh) {
     if (app) server.removeListener("request", app);
-    app = createTrainerMcpApp({ origin, store, clients, renewableRefresh, apiKey: "test",
+    app = createTrainerMcpApp({ origin, store, clients, renewableRefresh, programmeManagement, agentReminders: true, apiKey: "test",
       authEmulator: "127.0.0.1:9099", allowedUids: new Set(["owner", "other-account"]), selfServiceClientId: "chatgpt",
       auth: { getUser: async () => ({ disabled: false }) }, log() {},
       sharedIdentity, fitnessStore: shared.sharedFitnessStore(store, sharedIdentity),
@@ -101,12 +101,21 @@ test("staging discovery, refresh rotation, cross-client isolation, restart, and 
   }
 
   start(false);
+  const legacyMetadata = await (await request("/.well-known/oauth-authorization-server")).json();
+  assert.ok(!legacyMetadata.scopes_supported.includes("programmes:write"));
   const legacy = await issue(["meals:read"]);
   assert.equal(legacy.expires_in, 900);
   start();
   const discovery = await (await request("/.well-known/oauth-authorization-server")).json();
   assert.ok(discovery.grant_types_supported.includes("refresh_token"));
   assert.ok(discovery.scopes_supported.includes("offline_access"));
+  assert.ok(discovery.scopes_supported.includes("programmes:write"));
+  const tools = (await (await verify(legacy.access_token)).json()).result.tools;
+  assert.ok(tools.some(tool => tool.name === "get_training_schedule"));
+  assert.ok(tools.some(tool => tool.name === "schedule_reminder"));
+  assert.ok(discovery.scopes_supported.includes("reminders:write"));
+  assert.ok(tools.some(tool => tool.name === "create_training_programme"));
+  assert.ok(!tools.some(tool => /push.*garmin|publish.*garmin/.test(tool.name)));
   const protectedResource = await (await request("/.well-known/oauth-protected-resource/mcp")).json();
   assert.ok(!protectedResource.scopes_supported.includes("offline_access"));
 
