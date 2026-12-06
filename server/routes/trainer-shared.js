@@ -2,6 +2,8 @@ import { OAuth2Client } from 'google-auth-library';
 import { FitnessError, sharedAccess, sharedAccessConfig } from '../lib/fitness/access.js';
 import { sharedFitnessStore } from '../lib/fitness/store.js';
 
+import { assistantGarminReads } from '../lib/garmin/assistantReads.mjs';
+
 const identity = new OAuth2Client();
 const verifyGoogleWorkload = async (idToken, audience) =>
   (await identity.verifyIdToken({ idToken, audience })).getPayload();
@@ -35,8 +37,8 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, verifyWorkl
   }
   const access = sharedAccess({ config, auth, db, verifyWorkload });
   const fitnessStore = sharedFitnessStore(db, access);
-  if (['TRAINER_SHARED_GARMIN_MCP_ENABLED', 'TRAINER_SHARED_GARMIN_RECOVERY_ENABLED',
-    'TRAINER_SHARED_GARMIN_ENABLED', 'TRAINER_SHARED_WEB_ONLY', 'TRAINER_SHARED_NUTRITION_COMMANDS']
+  const garmin = productionClient ? assistantGarminReads(db, access) : {};
+  if (['TRAINER_SHARED_GARMIN_ENABLED', 'TRAINER_SHARED_WEB_ONLY', 'TRAINER_SHARED_NUTRITION_COMMANDS']
     .some(name => env[name] && env[name] !== '0')) {
     throw new Error('Unsupported feature for the internal Be MCP pilot');
   }
@@ -50,6 +52,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, verifyWorkl
       origin: config.origin, apiKey, authEmulator,
       clients, allowedUids, selfServiceClientId: productionClient, renewableRefresh: Boolean(productionClient),
       productionAppleSignIn: Boolean(productionClient) && env.TRAINER_PRODUCTION_MCP_APPLE_SIGN_IN === '1',
+      readGarminActivities: garmin.readGarminActivities, readGarminRecovery: garmin.readGarminRecovery,
       auth, store: db, sharedIdentity: access, fitnessStore, isFitnessError,
     });
     return { paths: new Set(trainerMcpPaths), app, aiConnections: app.locals.aiConnections };
