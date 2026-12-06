@@ -1,4 +1,5 @@
 import { FitnessError } from './access.js';
+import { agentReminderStore } from './agentReminders.mjs';
 import { canonicalMeals } from './meals.js';
 import { canonicalWorkouts } from './workouts.js';
 import { fitnessMutation } from './receipts.js';
@@ -41,6 +42,11 @@ export function sharedFitnessStore(db, access) {
     return {
       ...meal,
       ...workout,
+      scheduleAgentReminder: agentReminderStore(db, uid, (status, code, message) => {
+        const error = new FitnessError(status, code);
+        error.message = message;
+        throw error;
+      }).schedule,
       nutritionTargets,
       updateNutritionTargets,
       logExpenditure,

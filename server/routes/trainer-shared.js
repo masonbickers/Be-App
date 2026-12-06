@@ -51,6 +51,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, verifyWorkl
     const app = createTrainerMcpApp({
       origin: config.origin, apiKey, authEmulator,
       clients, allowedUids, selfServiceClientId: productionClient, renewableRefresh: Boolean(productionClient),
+      agentReminders: Boolean(productionClient),
       productionAppleSignIn: Boolean(productionClient) && env.TRAINER_PRODUCTION_MCP_APPLE_SIGN_IN === '1',
       readGarminActivities: garmin.readGarminActivities, readGarminRecovery: garmin.readGarminRecovery,
       auth, store: db, sharedIdentity: access, fitnessStore, isFitnessError,
