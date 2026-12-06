@@ -80,6 +80,7 @@ export function createSharedStagingApp({ env, credential, auth, db, fieldValue, 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const env = {
     ...process.env,
+    TRAINER_STAGING_PROGRAMMES: process.env.TRAINER_STAGING_PROGRAMMES ?? '1',
     TRAINER_SHARED_NUTRITION_COMMANDS: process.env.TRAINER_SHARED_NUTRITION_COMMANDS ?? '1',
     TRAINER_SHARED_GARMIN_RECOVERY_ENABLED: process.env.TRAINER_SHARED_GARMIN_RECOVERY_ENABLED ?? '1',
   };

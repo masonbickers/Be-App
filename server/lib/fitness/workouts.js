@@ -1,4 +1,4 @@
-import { normalizeTrainingPlan, resolveTrainingSession } from '../../../src/lib/train/trainingSessionModel.mjs';
+import { canonicalSessionKey, normalizeTrainingPlan, resolveTrainingSession } from '../../../src/lib/train/trainingSessionModel.mjs';
 import { FitnessError } from './access.js';
 import { canonicalKey, safeRecordId } from './receipts.js';
 
@@ -16,24 +16,24 @@ function choices(snapshot, day) {
   const start = plan.startDateKey ?? plan.startDate;
   const startDay = typeof start === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(start) ? start : null;
   const update = snapshot.updateTime;
-  const version = Number.parseInt(canonicalKey([update.seconds, update.nanoseconds]).slice(0, 12), 16) + 1;
+  const version = raw.revertedWeeksHash && raw.revertedWeeksHash === canonicalKey(raw.weeks) ? raw.revertedPlanVersion : Number.parseInt(canonicalKey([update.seconds, update.nanoseconds]).slice(0, 12), 16) + 1;
   return plan.weeks.flatMap((week, wi) => week.days.flatMap((item, di) => item.sessions.flatMap((session, si) => {
     const date = session.dateKey ?? item.dateKey ?? (startDay ? dayAtOffset(startDay, wi * 7 + di) : null);
     if (date !== day) return [];
-    const sessionKey = `${plan.id}_${wi}_${di}_${si}`;
+    const sessionKey = canonicalSessionKey(plan.id, session, wi, di, si);
     const blocks = Array.isArray(session.blocks) ? session.blocks : [];
     const exercises = blocks.flatMap((block, bi) => (Array.isArray(block.items) ? block.items : []).flatMap((exercise, ei) => {
       const name = exercise.name ?? exercise.exercise ?? exercise.title;
       const sets = Number(exercise.sets);
       if (typeof name !== 'string' || !Number.isInteger(sets) || sets < 1 || sets > 20) return [];
-      const id = canonicalKey([sessionKey, bi, ei, exercise.id ?? name]).slice(0, 24);
+      const id = exercise.permanentExerciseKey ?? canonicalKey([sessionKey, bi, ei, exercise.id ?? name]).slice(0, 24);
       const repNumbers = String(exercise.reps ?? '').match(/\d+/g)?.map(Number) ?? [];
       const minReps = repNumbers[0] ?? null;
       const maxReps = repNumbers[1] ?? minReps;
       const weightKg = typeof exercise.weightKg === 'number' ? exercise.weightKg : null;
       return [{ id, name, sets, minReps, maxReps, weightKg, nativeId: `blk_${bi}_${ei}_${name}`.replace(/\s+/g, "_") }];
     }));
-    return [{ planId: plan.id, sessionKey, version, day, title: session.title, exercises }];
+    return [{ planId: plan.id, sessionKey, version: session.prescriptionVersion ?? version, day, title: session.title, ...(session.workout?.sport === "running" && { run: session.title, steps: session.workout.steps }), exercises }];
   })));
 }
 
@@ -122,6 +122,10 @@ export function canonicalWorkouts(db, uid, planIds, { selfService = false } = {}
     try {
       const resolved = resolveTrainingSession(normalizeTrainingPlan({ ...data, id: planId }), sessionKey, identity);
       if (resolved.sessionKey !== sessionKey) throw new Error('Target changed');
+      if (data.programmeSchema === 1 && (identity?.permanentSessionKey !== sessionKey ||
+          identity?.prescriptionVersion !== resolved.session.prescriptionVersion)) {
+        throw new Error('Reopen the workout in a compatible app.');
+      }
     } catch {
       throw new FitnessError(409, 'workout-conflict');
     }

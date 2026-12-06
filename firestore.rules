@@ -136,14 +136,25 @@ service cloud.firestore {
           'coachThreads', 'coachGenerations', 'coachOperations',
           'coachRecall', 'coachJobs', 'coachSettings', 'coachAttachments',
           'trainerWorkoutDrafts',
-          'meals', 'sessionLogs', 'trainSessions'
+          'meals', 'sessionLogs', 'trainSessions', 'plans'
         ]);
+      }
+
+      // Versioned programmes have a single transactional writer. Legacy apps
+      // can still read them and edit ordinary, unmanaged plans.
+      match /plans/{planId} {
+        allow read: if isSelf(uid);
+        allow create: if isSelf(uid) && !request.resource.data.keys().hasAny(['programmeSchema']);
+        allow update: if isSelf(uid) && !resource.data.keys().hasAny(['programmeSchema'])
+          && !request.resource.data.keys().hasAny(['programmeSchema']);
+        allow delete: if isSelf(uid) && !resource.data.keys().hasAny(['programmeSchema']);
       }
 
       match /{fitnessCollection}/{recordId} {
         allow read: if isSelf(uid) && fitnessCollection in ['meals', 'sessionLogs', 'trainSessions'];
         allow write: if isSelf(uid) && fitnessCollection in ['meals', 'sessionLogs', 'trainSessions']
-          && !usesSharedFitnessWrites(uid);
+          && !usesSharedFitnessWrites(uid)
+          && (fitnessCollection == 'meals' || !exists(/databases/$(db)/documents/trainerProgrammeOwners/$(uid)));
       }
     }
 

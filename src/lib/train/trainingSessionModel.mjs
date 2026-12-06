@@ -42,6 +42,10 @@ export function normalizeTrainingPlan(data) {
     primaryActivity: data.primaryActivity || nested.primaryActivity || data.meta?.primaryActivity
   };
 }
+// Keys are assigned by the programme service. Legacy records keep their original log path.
+export function canonicalSessionKey(planId, session, wi, di, si) {
+  return session?.permanentSessionKey ?? `${planId}_${wi}_${di}_${si}`;
+}
 export function resolveTrainingSession(plan, rawKey, hints = {}) {
   const key = text(rawKey);
   const match = key.match(/^(.*)_(\d+)_(\d+)_(\d+)$/);
@@ -50,7 +54,7 @@ export function resolveTrainingSession(plan, rawKey, hints = {}) {
   if (!all) {
     all = plan.weeks.flatMap((w, wi) => w.days.flatMap((d, di) => d.sessions.map((s, si) => ({
       session: s,
-      sessionKey: `${plan.id}_${wi}_${di}_${si}`,
+      sessionKey: canonicalSessionKey(plan.id, s, wi, di, si),
       weekIndex: wi,
       dayIndex: di,
       sessionIndex: si,
@@ -63,12 +67,18 @@ export function resolveTrainingSession(plan, rawKey, hints = {}) {
   const id = text(hints.expectedSessionId),
     title = normalized(hints.expectedSessionTitle),
     type = normalized(hints.expectedSessionType);
-  const exact = indexed && all.find(x => x.weekIndex === Number(match[2]) && x.dayIndex === Number(match[3]) && x.sessionIndex === Number(match[4]));
+  const byKey = all.filter(x => x.sessionKey === key);
+  if (byKey.length > 1) throw new Error('Ambiguous training session identity.');
+  const exact = byKey[0];
+  if (!exact && (indexed || key.startsWith(plan.id + '_ses_')) && all.some(x => x.session.permanentSessionKey)) {
+    throw new Error('This session is no longer in the programme.');
+  }
   const matches = x => (!id || text(x.session.id || x.session.key || x.session.sessionKey) === id) && (!title || normalized(x.session.title || x.session.name) === title) && (!type || normalized(x.session.sessionType || x.session.type) === type);
   if (exact && matches(exact)) return {
     ...exact,
     planId: plan.id
   };
+  if (exact?.session.permanentSessionKey) throw new Error('Workout identity changed. Reopen it from Train.');
   let candidates;
   if (id) candidates = all.filter(x => text(x.session.id || x.session.key || x.session.sessionKey) === id);else if (title) candidates = all.filter(x => normalized(x.session.title || x.session.name) === title && (!type || normalized(x.session.sessionType || x.session.type) === type) && (!indexed || x.weekIndex === Number(match[2])));else if (indexed) candidates = all.filter(x => x.weekIndex === Number(match[2]) && x.dayIndex === Number(match[3]) && x.sessionIndex === Number(match[4]));else candidates = all.filter(x => text(x.session.id || x.session.sessionId) === key || `w${x.weekNum}-${x.dayLabel.toLowerCase()}-${x.sessionIndex}-${normalized(x.session.name || x.session.title || 'session').replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')}`.slice(0, 80) === key);
   if (candidates.length !== 1) throw new Error('Could not safely identify this workout. Reopen it from Train.');

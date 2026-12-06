@@ -1,3 +1,4 @@
+import { programmeStore } from './programmes.js';
 import { FitnessError } from './access.js';
 import { canonicalMeals } from './meals.js';
 import { canonicalWorkouts } from './workouts.js';
@@ -41,6 +42,7 @@ export function sharedFitnessStore(db, access, afterCommit) {
     return {
       ...meal,
       ...workout,
+      ...programmeStore(db, uid, enrollment.planIds, zone),
       nutritionTargets,
       updateNutritionTargets,
       logExpenditure,

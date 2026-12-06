@@ -1,3 +1,4 @@
+import { programmeEnabled } from '../lib/fitness/programmeEnabled.js';
 import { STAGING_PROJECT } from '../lib/deployment/environment.mjs';
 import { OAuth2Client } from 'google-auth-library';
 import { FitnessError, privateStagingUid, sharedAccess, sharedAccessConfig, verifiedStagingUid } from '../lib/fitness/access.js';
@@ -108,6 +109,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     const app = webOnly ? null : createTrainerMcpApp({
       origin: mcpOrigin, apiKey, authEmulator, clients: mcpClients, allowedUids,
       auth, store: db, sharedIdentity: access, fitnessStore, isFitnessError, stagingAppleSignIn: appleSignIn,
+      programmeManagement: programmeEnabled(env),
       renewableRefresh: exposeStagingMcp, selfServiceClientId: exposeStagingMcp ? stagingChatGptClient.client_id : undefined,
       readGarminActivities, readGarminRecovery, sharedNutritionTools: nutritionFlag === '1',
     });
@@ -115,7 +117,7 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, loadGarmin,
     return {
       paths: new Set(webOnly ? [] : trainerMcpPaths),
       web: createSharedDashboardApp({ origin: config.origin, access, fitnessStore, allowedUids, isFitnessError,
-        firebaseConfig, garmin, aiConnections, readGarminActivities, readGarminRecovery, nutritionCommands: nutritionFlag === '1' }),
+        programmeManagement: programmeEnabled(env), firebaseConfig, garmin, aiConnections, readGarminActivities, readGarminRecovery, nutritionCommands: nutritionFlag === '1' }),
       app, aiConnections,
     };
   }

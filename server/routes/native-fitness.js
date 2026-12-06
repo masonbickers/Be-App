@@ -1,3 +1,4 @@
+import { programmeEnabled } from '../lib/fitness/programmeEnabled.js';
 import express from 'express';
 import { FitnessError, privateStagingUid, sharedAccess, sharedAccessConfig, verifiedStagingUid } from '../lib/fitness/access.js';
 import { enrollAssistantAccount } from '../lib/fitness/assistantEnrollment.js';
@@ -89,6 +90,17 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
       const { id } = req.body ?? {};
       if (!safeRecordId(id) || Object.keys(req.body).length !== 1) throw new FitnessError(400, 'invalid_request');
       return manager.revoke(uid, id);
+    }));
+  }
+  if (programmeEnabled(env)) {
+    router.post('/programmes/move', handler(async (uid, req) => {
+      if (!await pilot(uid)) throw new FitnessError(403, 'not_enrolled');
+      const { planId, sessionKey, expectedRevision, day, requestId } = req.body ?? {};
+      if (!safeRecordId(planId) || !safeRecordId(sessionKey) || !Number.isSafeInteger(expectedRevision) ||
+          typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new FitnessError(400, 'invalid_request');
+      const store = await stores(uid);
+      const command = {planId, sessionKey, expectedRevision, day};
+      return store.mutation('native:programme_move', command, requestId, tx => store.editProgramme(tx, command));
     }));
   }
   router.post('/meals', core(async (uid, req) => {
