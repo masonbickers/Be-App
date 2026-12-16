@@ -1,5 +1,5 @@
 // Each stress interval has its own summary ID; retries overwrite only that interval.
-export function createHealthWebhookHandler(kind, { findUser, save, timestamp, logError = console.error }) {
+export function createHealthWebhookHandler(kind, { findUser, hold, save, timestamp, logError = console.error }) {
   if (!['hrv', 'stressDetails'].includes(kind)) throw new Error('Unsupported health summary');
   return async (req, res) => {
     const payload = req.body?.payload || req.body?.body || req.body || {};
@@ -18,19 +18,27 @@ export function createHealthWebhookHandler(kind, { findUser, save, timestamp, lo
     }
     try {
       const users = new Map();
+      let saved = 0, held = 0, unresolved = false;
       for (const item of items) {
         if (!users.has(item.userId)) users.set(item.userId, await findUser(item.userId));
-        if (!users.get(item.userId)) return res.status(503).json({ error: 'health_user_not_linked' });
       }
       for (const item of items) {
-        await save(users.get(item.userId), `garmin_${kind}_${item.summaryId}`, {
+        if (!users.get(item.userId)) {
+          if (await hold?.(kind, item)) held++;
+          else unresolved = true;
+          continue;
+        }
+        const outcome = await save(users.get(item.userId), `garmin_${kind}_${item.summaryId}`, {
           kind, date: item.calendarDate, garminUserId: item.userId,
           updatedAt: timestamp(), data: item,
         });
+        if (outcome === "held") held++;
+        else if (outcome !== "duplicate") saved++;
       }
-      return res.status(200).json({ ok: true, saved: items.length });
+      if (unresolved) return res.status(503).json({ error: 'health_user_not_linked' });
+      return res.status(200).json({ ok: true, saved, held });
     } catch (error) {
-      logError('[garmin-webhook] health delivery failed', error);
+      logError('[garmin-webhook] health delivery failed');
       return res.status(503).json({ error: 'health_delivery_failed' });
     }
   };

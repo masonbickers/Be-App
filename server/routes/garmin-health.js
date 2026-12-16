@@ -1,3 +1,4 @@
+import { garminConnections } from "../lib/garmin/connectionStore.js";
 // server/routes/garmin-health.js
 import axios from "axios";
 import express from "express";
@@ -9,7 +10,7 @@ const router = express.Router();
 /**
  * IMPORTANT
  * - Your OAuth linking flow stores OAuth2 Bearer tokens at:
- *   users/{uid}.integrations.garmin.{accessToken, refreshToken, expiresAtMs, ...}
+ *   garminConnections/{uid}/profiles/garmin.{accessToken, refreshToken, expiresAtMs, ...}
  * - Garmin Health API tends to use Ping/Pull + Backfill patterns.
  * - The "InvalidPullTokenException" you saw means /dailies with uploadStart/uploadEnd
  *   can't be called with arbitrary windows (it expects pull tokens/windows from Garmin ping),
@@ -128,22 +129,14 @@ function compactStoredHealthDoc(doc) {
 }
 
 async function getUserGarminData(uid) {
-  const snap = await admin.firestore().collection("users").doc(String(uid)).get();
-  if (!snap.exists) return null;
-  return snap.data()?.integrations?.garmin || null;
+  return (await garminConnections(admin.firestore()).read(uid, ["garmin"], {allowLegacy:false}))?.integration;
 }
 
-async function saveGarminIntegration(uid, integration) {
-  await admin.firestore().collection("users").doc(String(uid)).set(
-    {
-      integrations: { garmin: integration },
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    },
-    { merge: true }
-  );
+async function saveGarminIntegration(uid, integration, expected) {
+  if (!await garminConnections(admin.firestore()).write(uid, "garmin", integration, expected)) throw Error("Garmin link changed");
 }
 
-async function refreshAccessTokenIfNeeded(uid, garmin) {
+export async function refreshAccessTokenIfNeeded(uid, garmin) {
   if (!garmin) return { ok: false, error: "No garmin integration" };
 
   const accessToken = garmin.accessToken;
@@ -173,53 +166,55 @@ async function refreshAccessTokenIfNeeded(uid, garmin) {
     };
   }
 
-  const body = new URLSearchParams({
-    grant_type: "refresh_token",
-    client_id: clientId,
-    client_secret: clientSecret,
-    refresh_token: refreshToken,
-  }).toString();
+  const outcome = await garminConnections(admin.firestore()).withRefreshLease(uid, "garmin", garmin, async () => {
+    const body = new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+    }).toString();
 
-  const resp = await axios.post(TOKEN_ENDPOINT, body, {
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    timeout: 15000,
-    validateStatus: () => true,
-  });
+    const resp = await axios.post(TOKEN_ENDPOINT, body, {
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      timeout: 15000,
+      validateStatus: () => true,
+    });
 
-  if (resp.status < 200 || resp.status >= 300) {
-    return {
-      ok: false,
-      error: "Refresh failed",
-      status: resp.status,
-      details: resp.data || null,
+    if (resp.status < 200 || resp.status >= 300) {
+      return {
+        ok: false,
+        error: "Refresh failed",
+        status: resp.status,
+      };
+    }
+
+    const tokenJson = resp.data || {};
+    if (!tokenJson.access_token) {
+      return { ok: false, error: "Refresh failed (no access_token)" };
+    }
+
+    const newAccessToken = tokenJson.access_token;
+    const newRefreshToken = tokenJson.refresh_token || refreshToken;
+
+    const expiresInSec = Number(tokenJson.expires_in || 0);
+    const newExpiresAtMs = now + Math.max(0, expiresInSec - 600) * 1000;
+
+    const updated = {
+      ...garmin,
+      accessToken: newAccessToken,
+      refreshToken: newRefreshToken,
+      expiresAtMs: newExpiresAtMs,
+      tokenType: tokenJson.token_type || garmin.tokenType || "bearer",
+      scope: tokenJson.scope || garmin.scope || null,
+      refreshedAtMs: now,
+      tokenEndpoint: TOKEN_ENDPOINT,
     };
-  }
 
-  const tokenJson = resp.data || {};
-  if (!tokenJson.access_token) {
-    return { ok: false, error: "Refresh failed (no access_token)", details: tokenJson };
-  }
+    await saveGarminIntegration(uid, updated, garmin);
 
-  const newAccessToken = tokenJson.access_token;
-  const newRefreshToken = tokenJson.refresh_token || refreshToken;
-
-  const expiresInSec = Number(tokenJson.expires_in || 0);
-  const newExpiresAtMs = now + Math.max(0, expiresInSec - 600) * 1000;
-
-  const updated = {
-    ...garmin,
-    accessToken: newAccessToken,
-    refreshToken: newRefreshToken,
-    expiresAtMs: newExpiresAtMs,
-    tokenType: tokenJson.token_type || garmin.tokenType || "bearer",
-    scope: tokenJson.scope || garmin.scope || null,
-    refreshedAtMs: now,
-    tokenEndpoint: TOKEN_ENDPOINT,
-  };
-
-  await saveGarminIntegration(uid, updated);
-
-  return { ok: true, accessToken: newAccessToken, refreshed: true };
+    return { ok: true, accessToken: newAccessToken, refreshed: true };
+  });
+  return outcome ?? { ok: false, status: 503, error: "Garmin link is updating. Retry shortly." };
 }
 
 async function bearerGet(url, accessToken) {
@@ -327,7 +322,7 @@ router.get("/user-id", async (req, res) => {
     }
 
     const tokenResult = await refreshAccessTokenIfNeeded(String(uid), garmin);
-    if (!tokenResult.ok) return res.status(401).json({ ok: false, error: tokenResult.error });
+    if (!tokenResult.ok) return res.status(tokenResult.status === 503 ? 503 : 401).json({ ok: false, error: tokenResult.error });
 
     const url = `${APIS_BASE}/user/id`;
     const result = await bearerGet(url, tokenResult.accessToken);
@@ -344,7 +339,7 @@ router.get("/user-id", async (req, res) => {
       data: result.body,
     });
   } catch (e) {
-    console.error("[garmin-health] user-id error:", e?.message || e);
+    console.error("[garmin-health] user-id error:");
     return res.status(500).json({ ok: false, error: "Internal Server Error" });
   }
 });
@@ -365,7 +360,7 @@ router.get("/backfill/dailies", async (req, res) => {
     }
 
     const tokenResult = await refreshAccessTokenIfNeeded(String(uid), garmin);
-    if (!tokenResult.ok) return res.status(401).json({ ok: false, error: tokenResult.error });
+    if (!tokenResult.ok) return res.status(tokenResult.status === 503 ? 503 : 401).json({ ok: false, error: tokenResult.error });
 
     const result = await requestDailiesBackfill({
       uid: String(uid),
@@ -386,7 +381,7 @@ router.get("/backfill/dailies", async (req, res) => {
       data: result.data,
     });
   } catch (e) {
-    console.error("[garmin-health] backfill dailies error:", e?.message || e);
+    console.error("[garmin-health] backfill dailies error:");
     return res.status(500).json({ ok: false, error: "Internal Server Error" });
   }
 });
@@ -419,7 +414,7 @@ router.get("/backfill/dailies-range", async (req, res) => {
     }
 
     const tokenResult = await refreshAccessTokenIfNeeded(String(uid), garmin);
-    if (!tokenResult.ok) return res.status(401).json({ ok: false, error: tokenResult.error });
+    if (!tokenResult.ok) return res.status(tokenResult.status === 503 ? 503 : 401).json({ ok: false, error: tokenResult.error });
 
     const results = [];
     for (const date of dates) {
@@ -454,7 +449,7 @@ router.get("/backfill/dailies-range", async (req, res) => {
       results,
     });
   } catch (e) {
-    console.error("[garmin-health] backfill dailies range error:", e?.message || e);
+    console.error("[garmin-health] backfill dailies range error:");
     return res.status(500).json({ ok: false, error: "Internal Server Error" });
   }
 });
@@ -479,7 +474,7 @@ router.get("/dailies", async (req, res) => {
     }
 
     const tokenResult = await refreshAccessTokenIfNeeded(String(uid), garmin);
-    if (!tokenResult.ok) return res.status(401).json({ ok: false, error: tokenResult.error });
+    if (!tokenResult.ok) return res.status(tokenResult.status === 503 ? 503 : 401).json({ ok: false, error: tokenResult.error });
 
     const { startSec, endSec } = dayWindowUTC(date);
 
@@ -509,7 +504,7 @@ router.get("/dailies", async (req, res) => {
       compact: req.query.raw !== "1",
     });
   } catch (e) {
-    console.error("[garmin-health] dailies error:", e?.message || e);
+    console.error("[garmin-health] dailies error:");
     return res.status(500).json({ ok: false, error: "Internal Server Error" });
   }
 });
@@ -565,7 +560,7 @@ router.get("/read", async (req, res) => {
       triedDocIds: candidateIds,
     });
   } catch (e) {
-    console.error("[garmin-health] read error:", e?.message || e);
+    console.error("[garmin-health] read error:");
     return res.status(500).json({ ok: false, error: "Internal Server Error" });
   }
 });

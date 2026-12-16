@@ -1,4 +1,5 @@
 import express from 'express';
+import { productionCanary } from '../lib/fitness/canary.js';
 import { FitnessError, sharedAccess, sharedAccessConfig } from '../lib/fitness/access.js';
 import { enrollAssistantAccount } from '../lib/fitness/assistantEnrollment.js';
 import { safeRecordId } from '../lib/fitness/receipts.js';
@@ -78,6 +79,18 @@ export function nativeFitnessRouter({ env, auth, db, fieldValue, getAiConnection
       const { id } = req.body ?? {};
       if (!safeRecordId(id) || Object.keys(req.body).length !== 1) throw new FitnessError(400, 'invalid_request');
       return manager.revoke(uid, id);
+    }));
+  }
+  if (productionCanary(env) ||
+      (env.APP_ENV === 'development' && config.projectId === 'demo-trainer-shared' && env.TRAINER_PROGRAMME_TESTING === '1')) {
+    router.post('/programmes/move', handler(async (uid, req) => {
+      if ((env.APP_ENV === 'production' && uid !== productionCanary(env)) || !await pilot(uid)) throw new FitnessError(403, 'not_enrolled');
+      const { planId, sessionKey, expectedRevision, day, requestId } = req.body ?? {};
+      if (!safeRecordId(planId) || !safeRecordId(sessionKey) || !Number.isSafeInteger(expectedRevision) ||
+          typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new FitnessError(400, 'invalid_request');
+      const store = await stores(uid);
+      const command = {planId, sessionKey, expectedRevision, day};
+      return store.mutation('native:programme_move', command, requestId, tx => store.editProgramme(tx, command));
     }));
   }
   router.post('/meals', handler(async (uid, req) => {

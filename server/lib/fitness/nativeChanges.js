@@ -40,8 +40,13 @@ export async function changeWorkout({ db, tx, uid, fitness, command, fieldValue 
   const activityRef = id ? db.doc(`users/${uid}/trainSessions/${id}`) : null;
   const activity = activityRef ? (await tx.get(activityRef)).data() : null;
   if ((id && (!activity || tick(activity.updatedAt) !== expectedRecord ||
-    (sessionKey && activity.linkedSessionId && activity.linkedSessionId !== sessionKey))) ||
+    (sessionKey && ((activity.linkedSessionId && activity.linkedSessionId !== sessionKey) ||
+      (activity.linkedPlanId && activity.linkedPlanId !== planId))))) ||
     (!id && action === 'edit')) throw new FitnessError(409, 'workout-conflict');
+  if (activity?.linkedSessionId && safeRecordId(activity.linkedPlanId) && !sessionKey) {
+    const linked = await tx.get(db.doc('users/' + uid + '/plans/' + activity.linkedPlanId));
+    if (linked.data()?.programmeSchema === 1) throw new FitnessError(409, 'workout-conflict');
+  }
   if (action === 'reopen' && (log?.status ?? activity?.status) !== 'skipped') throw new FitnessError(409, 'workout-conflict');
   if (action === 'discard_draft') {
     if (!logRef || log?.lastTrainSessionId || log?.completedAt || log?.skippedAt || log?.linkedActivity) throw new FitnessError(409, 'workout-conflict');

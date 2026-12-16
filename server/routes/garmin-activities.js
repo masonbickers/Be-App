@@ -1,3 +1,4 @@
+import { garminConnections } from "../lib/garmin/connectionStore.js";
 import express from "express";
 import admin from "../admin.js";
 import { requireUser } from "../utils/requireUser.js";
@@ -15,19 +16,8 @@ const TOKEN_ENDPOINT =
 const SYNC_COOLDOWN_MS = 75 * 1000;
 const BACKFILL_TYPES = new Set(["activityDetails", "activities"]);
 
-function pickGarminActivityIntegrationEntry(userData = {}) {
-  const integrations = userData.integrations || {};
-  if (integrations.garminActivity) {
-    return { key: "garminActivity", integration: integrations.garminActivity };
-  }
-  if (integrations.garmin) {
-    return { key: "garmin", integration: integrations.garmin };
-  }
-  return { key: null, integration: null };
-}
-
-function pickGarminActivityIntegration(userData = {}) {
-  return pickGarminActivityIntegrationEntry(userData).integration;
+async function activityLink(uid) {
+  return await garminConnections(admin.firestore()).read(uid, ["garminActivity","garmin"], {allowLegacy:false}) ?? {};
 }
 
 function getRefreshCredentials(integrationKey, garmin = {}) {
@@ -48,21 +38,11 @@ function getRefreshCredentials(integrationKey, garmin = {}) {
       };
 }
 
-async function saveGarminIntegration(uid, integrationKey, integration) {
-  await admin
-    .firestore()
-    .collection("users")
-    .doc(uid)
-    .set(
-      {
-        integrations: { [integrationKey]: integration },
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
+async function saveGarminIntegration(uid, integrationKey, integration, expected) {
+  if (!await garminConnections(admin.firestore()).write(uid, integrationKey, integration, expected)) throw Error("Garmin link changed");
 }
 
-async function refreshAccessTokenIfNeeded(uid, integrationKey, garmin) {
+export async function refreshAccessTokenIfNeeded(uid, integrationKey, garmin) {
   if (!garmin) return { ok: false, error: "No Garmin integration" };
 
   const accessToken = String(garmin.accessToken || "").trim();
@@ -87,43 +67,46 @@ async function refreshAccessTokenIfNeeded(uid, integrationKey, garmin) {
     return { ok: false, error: `Missing ${label}` };
   }
 
-  const body = new URLSearchParams({
-    grant_type: "refresh_token",
-    client_id: clientId,
-    client_secret: clientSecret,
-    refresh_token: refreshToken,
-  }).toString();
+  const outcome = await garminConnections(admin.firestore()).withRefreshLease(uid, integrationKey, garmin, async () => {
+    const body = new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+    }).toString();
 
-  const resp = await fetch(TOKEN_ENDPOINT, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body,
-  });
+    const resp = await fetch(TOKEN_ENDPOINT, {
+      method: "POST",
+      signal: AbortSignal.timeout(15000),
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body,
+    });
 
-  const tokenJson = await resp.json().catch(() => ({}));
-  if (!resp.ok || !tokenJson?.access_token) {
-    return {
-      ok: false,
-      error: "Garmin token refresh failed",
-      status: resp.status,
-      details: tokenJson,
+    const tokenJson = await resp.json().catch(() => ({}));
+    if (!resp.ok || !tokenJson?.access_token) {
+      return {
+        ok: false,
+        error: "Garmin token refresh failed",
+        status: resp.status,
+      };
+    }
+
+    const expiresInSec = Number(tokenJson.expires_in || 0);
+    const updated = {
+      ...garmin,
+      accessToken: tokenJson.access_token,
+      refreshToken: tokenJson.refresh_token || refreshToken,
+      tokenType: tokenJson.token_type || garmin.tokenType || "bearer",
+      scope: tokenJson.scope || garmin.scope || null,
+      expiresAtMs: now + Math.max(0, expiresInSec - 600) * 1000,
+      refreshedAtMs: now,
+      tokenEndpoint: TOKEN_ENDPOINT,
     };
-  }
 
-  const expiresInSec = Number(tokenJson.expires_in || 0);
-  const updated = {
-    ...garmin,
-    accessToken: tokenJson.access_token,
-    refreshToken: tokenJson.refresh_token || refreshToken,
-    tokenType: tokenJson.token_type || garmin.tokenType || "bearer",
-    scope: tokenJson.scope || garmin.scope || null,
-    expiresAtMs: now + Math.max(0, expiresInSec - 600) * 1000,
-    refreshedAtMs: now,
-    tokenEndpoint: TOKEN_ENDPOINT,
-  };
-
-  await saveGarminIntegration(uid, integrationKey, updated);
-  return { ok: true, accessToken: updated.accessToken, refreshed: true };
+    await saveGarminIntegration(uid, integrationKey, updated, garmin);
+    return { ok: true, accessToken: updated.accessToken, refreshed: true };
+  });
+  return outcome ?? { ok: false, status: 503, error: "Garmin link is updating. Retry shortly." };
 }
 
 function dateDaysAgo(days) {
@@ -256,13 +239,6 @@ function buildBackfillRequest({ backfillType, startSec, endSec }) {
 async function requestActivitiesBackfill({ accessToken, startSec, endSec, backfillType }) {
   const request = buildBackfillRequest({ backfillType, startSec, endSec });
 
-  console.log("[garmin-activities] backfill request", {
-    url: request.url,
-    method: request.method,
-    body: request.body,
-    params: request.params,
-    backfillType: request.backfillType,
-  });
 
   const resp = await fetch(request.url, {
     method: request.method,
@@ -280,13 +256,6 @@ async function requestActivitiesBackfill({ accessToken, startSec, endSec, backfi
     body = text || {};
   }
 
-  console.log("[garmin-activities] backfill response", {
-    url: request.url,
-    method: request.method,
-    status: resp.status,
-    body,
-    backfillType: request.backfillType,
-  });
 
   return {
     ok: resp.status >= 200 && resp.status < 300,
@@ -338,17 +307,6 @@ function activitySortMs(activity = {}) {
   );
 }
 
-function tinyActivityPreview(activity = {}) {
-  return {
-    id: activity.id || activity.activityId || null,
-    source: activity.source || null,
-    name: activity.name || activity.activityName || null,
-    startTime: activity.startTime || activity.startDate || null,
-    type: activity.type || activity.activityType || null,
-    distanceMeters: activity.distanceMeters ?? null,
-  };
-}
-
 async function loadStoredGarminActivities(uid, max = 100) {
   const db = admin.firestore();
   const items = [];
@@ -386,78 +344,6 @@ async function loadStoredGarminActivities(uid, max = 100) {
   };
 }
 
-async function loadRecentGarminWebhookDiagnostics(uid, garminUserId) {
-  const diagnostics = {
-    garminUserId: garminUserId || null,
-    recentWebhookCount: 0,
-    recentActivityWebhookCount: 0,
-    matchingUserWebhookCount: 0,
-    latestWebhooks: [],
-    latestErrors: [],
-  };
-
-  try {
-    const snap = await admin
-      .firestore()
-      .collection("garmin_webhooks")
-      .orderBy("receivedAt", "desc")
-      .limit(25)
-      .get();
-
-    diagnostics.recentWebhookCount = snap.size;
-    diagnostics.latestWebhooks = snap.docs.map((docSnap) => {
-      const data = docSnap.data() || {};
-      const results = Array.isArray(data.results) ? data.results : [];
-      const isActivity = data.kind === "activities";
-      const matchesUser =
-        (uid && data.uid === uid) ||
-        (garminUserId && data.garminUserId === garminUserId);
-
-      if (isActivity) diagnostics.recentActivityWebhookCount += 1;
-      if (matchesUser) diagnostics.matchingUserWebhookCount += 1;
-
-      return {
-        id: docSnap.id,
-        kind: data.kind || null,
-        test: data.test === true,
-        processed: data.processed === true,
-        uid: data.uid || null,
-        garminUserId: data.garminUserId || null,
-        receivedAtMs:
-          typeof data.receivedAt?.toMillis === "function"
-            ? data.receivedAt.toMillis()
-            : null,
-        results,
-      };
-    });
-  } catch (e) {
-    diagnostics.webhookReadError = e?.message || String(e);
-  }
-
-  try {
-    const errorSnap = await admin
-      .firestore()
-      .collection("garmin_errors")
-      .orderBy("at", "desc")
-      .limit(10)
-      .get();
-
-    diagnostics.latestErrors = errorSnap.docs.map((docSnap) => {
-      const data = docSnap.data() || {};
-      return {
-        id: docSnap.id,
-        context: data.context || null,
-        error: data.error || null,
-        atMs: typeof data.at?.toMillis === "function" ? data.at.toMillis() : null,
-      };
-    });
-  } catch (e) {
-    diagnostics.errorReadError = e?.message || String(e);
-  }
-
-  return diagnostics;
-}
-
 router.get("/status", requireUser, async (req, res) => {
   try {
     const uid = String(req.user?.uid || "").trim();
@@ -466,8 +352,7 @@ router.get("/status", requireUser, async (req, res) => {
       return res.status(401).json({ ok: false, error: "Unauthenticated user" });
     }
 
-    const userSnap = await admin.firestore().collection("users").doc(uid).get();
-    const garmin = pickGarminActivityIntegration(userSnap.data());
+    const {integration: garmin} = await activityLink(uid);
 
     return res.json({
       ok: true,
@@ -476,7 +361,7 @@ router.get("/status", requireUser, async (req, res) => {
       credentialProfile: garmin?.credentialProfile || null,
     });
   } catch (e) {
-    console.error("Garmin activities status error:", e);
+    console.error("Garmin activities status error:");
     return res.status(500).json({
       ok: false,
       error: e?.message || "Failed to check Garmin status",
@@ -501,46 +386,10 @@ router.get("/", requireUser, async (req, res) => {
       activities: items,
     });
   } catch (e) {
-    console.error("Garmin activities list error:", e);
+    console.error("Garmin activities list error:");
     return res.status(500).json({
       ok: false,
       error: e?.message || "Failed to load Garmin activities",
-    });
-  }
-});
-
-router.get("/debug", requireUser, async (req, res) => {
-  try {
-    const uid = String(req.user?.uid || "").trim();
-    if (!uid) {
-      return res.status(401).json({ ok: false, error: "Unauthenticated user" });
-    }
-
-    const userSnap = await admin.firestore().collection("users").doc(uid).get();
-    const garmin = pickGarminActivityIntegration(userSnap.data());
-    const max = Math.max(1, Math.min(25, Number(req.query.limit || 10)));
-    const { sources, items } = await loadStoredGarminActivities(uid, max);
-    const webhookDiagnostics = await loadRecentGarminWebhookDiagnostics(
-      uid,
-      garmin?.garminUserId || null
-    );
-
-    return res.json({
-      ok: true,
-      uid,
-      connected: garmin?.connected === true,
-      garminUserId: garmin?.garminUserId || null,
-      credentialProfile: garmin?.credentialProfile || null,
-      storedActivityCount: items.length,
-      storedActivitySources: sources,
-      latestStoredActivities: items.slice(0, max).map(tinyActivityPreview),
-      webhookDiagnostics,
-    });
-  } catch (e) {
-    console.error("Garmin activities debug error:", e);
-    return res.status(500).json({
-      ok: false,
-      error: e?.message || "Failed to load Garmin activities debug data",
     });
   }
 });
@@ -557,9 +406,8 @@ router.post("/sync", requireUser, async (req, res) => {
     }
 
     const userRef = admin.firestore().collection("users").doc(uid);
-    const userSnap = await userRef.get();
     const { key: integrationKey, integration: garmin } =
-      pickGarminActivityIntegrationEntry(userSnap.data());
+      await activityLink(uid);
 
     if (garmin?.connected !== true) {
       return res.status(400).json({
@@ -685,7 +533,7 @@ router.post("/sync", requireUser, async (req, res) => {
       garminRequest: backfillResult.request,
     });
   } catch (e) {
-    console.error("Garmin manual sync error:", e);
+    console.error("Garmin manual sync error:");
     return res.status(500).json({
       ok: false,
       error: e?.message || "Failed to request Garmin sync",

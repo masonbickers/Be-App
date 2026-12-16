@@ -1,3 +1,4 @@
+import { garminConnections } from './connectionStore.js';
 import { recordedMetrics, recordedStartMs, garminIdentity, GARMIN_COLLECTIONS } from '../../../src/lib/activities/garminSessionLink.js';
 import { summariseHealthDoc } from '../../../src/lib/garmin/healthMetrics.mjs';
 import { FitnessError } from '../fitness/access.js';
@@ -9,8 +10,7 @@ const unit = {
   restingCalories: 'kcal', intensityMinutes: 'minutes', moderate: 'minutes', vigorous: 'minutes',
 };
 const healthKinds = new Set(['dailies', 'sleeps', 'hrv', 'stressDetails']);
-const linkFields = ['garmin', 'garminActivity'].flatMap(key =>
-  ['connected', 'reconnectRequired', 'garminUserId'].map(field => 'integrations.' + key + '.' + field));
+const linkFields = ['connected','reconnectRequired','garminUserId'];
 const matchesLink = (row, link) => !row.garminUserId || String(row.garminUserId) === String(link.garminUserId);
 
 export function recoveryMetrics(rows, link) {
@@ -29,10 +29,12 @@ export function recoveryMetrics(rows, link) {
 export function assistantGarminReads(db, access) {
   async function connection(uid, activity) {
     const { timezone } = await access.enrolled(uid);
-    const [user] = await db.getAll(db.doc('users/' + uid), { fieldMask: linkFields });
-    const links = user.data()?.integrations || {};
-    const link = activity ? links.garminActivity ?? links.garmin : links.garmin;
-    if (link?.connected !== true || link.reconnectRequired) throw new FitnessError(409, 'garmin_connection_required');
+    const profiles = activity ? ['garminActivity', 'garmin'] : ['garmin'];
+    const snapshots = await db.getAll(...profiles.map(key => db.doc('garminConnections/' + uid + '/profiles/' + key)), {fieldMask: linkFields});
+    const index = snapshots.findIndex(snapshot => snapshot.data() != null);
+    const link = snapshots[index]?.data();
+    if (link?.connected !== true || link.reconnectRequired ||
+        await garminConnections(db).findOwner(link.garminUserId, [profiles[index]]) !== uid) throw new FitnessError(409, 'garmin_connection_required');
     return { link, timezone };
   }
   async function bounded(query) {

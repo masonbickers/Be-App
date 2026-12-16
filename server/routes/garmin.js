@@ -1,8 +1,9 @@
+import { garminConnections } from "../lib/garmin/connectionStore.js";
 // server/routes/garmin.js
 import crypto from "crypto";
 import express from "express";
 import admin from "../admin.js";
-import { requireUser } from "../utils/requireUser.js";
+import { createRequireUser } from "../utils/requireUser.js";
 
 const router = express.Router();
 
@@ -64,22 +65,14 @@ async function putState(state, payload) {
 
 async function getState(state) {
   const db = admin.firestore();
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(state)) return null;
   const ref = db.collection("garmin_oauth_states").doc(state);
-  const snap = await ref.get();
-  if (!snap.exists) return null;
-
-  const data = snap.data();
-  if (data?.expiresAtMs && Date.now() > Number(data.expiresAtMs)) return null;
-
-  return { ref, data };
-}
-
-async function deleteStateByRef(ref) {
-  try {
-    await ref.delete();
-  } catch (e) {
-    console.warn("Garmin state delete failed:", e?.message || e);
-  }
+  return db.runTransaction(async tx => {
+    const pending = (await tx.get(ref)).data();
+    if (!pending || !Number.isFinite(pending.expiresAtMs) || pending.expiresAtMs <= Date.now()) return null;
+    tx.delete(ref);
+    return { data: pending };
+  });
 }
 
 const TOKEN_ENDPOINT = "https://diauth.garmin.com/di-oauth2-service/oauth/token";
@@ -162,16 +155,10 @@ function getGarminOAuthConfig(profile = "activity") {
   return config;
 }
 
-/** Save tokens under user */
-async function saveGarminIntegration(uid, integration, integrationKey = "garmin") {
-  const db = admin.firestore();
-  await db.collection("users").doc(uid).set(
-    {
-      integrations: { [integrationKey]: integration },
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    },
-    { merge: true }
-  );
+/** Save tokens in the server-owned Garmin connection store. */
+async function saveGarminIntegration(uid, integration, integrationKey, linkEpoch) {
+  const saved = await garminConnections(admin.firestore()).write(uid, integrationKey, integration, null, { requireProfile: true, linkEpoch });
+  if (!saved) throw new Error('Garmin profile is unavailable');
 }
 
 async function safeJson(resp) {
@@ -182,17 +169,44 @@ async function safeJson(resp) {
   }
 }
 
-async function buildGarminAuthUrl({ uid, requestedReturnUrl, profile = "health" }) {
+function trainerWebReturn() {
+  if (process.env.APP_ENV !== "production" || process.env.TRAINER_SHARED_GARMIN_ENABLED !== "1") return null;
+  try {
+    const origin = new URL(process.env.TRAINER_SHARED_ORIGIN);
+    if (origin.protocol === "https:" && origin.origin === process.env.TRAINER_SHARED_ORIGIN) return new URL("/admin/garmin-return", origin).href;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function trainerGarminActivityAvailable() {
+  const config = getGarminOAuthConfig("activity");
+  if (!trainerWebReturn() || !config.clientId || !config.clientSecret) return false;
+  try {
+    const callback = new URL(config.redirectUri);
+    return callback.protocol === "https:" && !callback.username && !callback.password && !callback.hash;
+  } catch {
+    return false;
+  }
+}
+
+export async function startTrainerGarminActivity(uid) {
+  if (!trainerGarminActivityAvailable()) throw new Error("Garmin web linking unavailable");
+  return (await buildGarminAuthUrl({ uid, profile: "activity", trainerWeb: true })).authUrl;
+}
+
+async function buildGarminAuthUrl({ uid, requestedReturnUrl, profile = "health", trainerWeb = false }) {
   const oauthConfig = getGarminOAuthConfig(profile);
   const { clientId, redirectUri } = oauthConfig;
 
-  if (!clientId || !redirectUri) {
+  if (oauthConfig.profile !== profile || !clientId || !redirectUri) {
     const error = new Error(oauthConfig.missingClientMessage);
     error.statusCode = 500;
     throw error;
   }
 
-  const safeRedirectToApp = pickBestReturnUrl(
+  const safeRedirectToApp = trainerWeb ? trainerWebReturn() : pickBestReturnUrl(
     requestedReturnUrl,
     defaultDeepLinkOk()
   );
@@ -204,9 +218,11 @@ async function buildGarminAuthUrl({ uid, requestedReturnUrl, profile = "health" 
   await putState(state, {
     uid,
     codeVerifier,
+    linkEpoch: await garminConnections(admin.firestore()).linkEpoch(uid),
     credentialProfile: oauthConfig.profile,
     integrationKey: oauthConfig.integrationKey,
     redirectToApp: safeRedirectToApp,
+    ...(trainerWeb ? { trainerWeb: true } : {}),
   });
 
   const params = new URLSearchParams({
@@ -226,7 +242,17 @@ async function buildGarminAuthUrl({ uid, requestedReturnUrl, profile = "health" 
   };
 }
 
-router.post("/start-url", requireUser, async (req, res) => {
+router.post("/disconnect", createRequireUser(token => admin.auth().verifyIdToken(token, true)), async (req, res) => {
+  try {
+    await garminConnections(admin.firestore()).disconnect(req.user.uid);
+    return res.json({ ok: true });
+  } catch {
+    console.error("Garmin disconnect failed");
+    return res.status(503).json({ error: "Could not disconnect Garmin. Try again." });
+  }
+});
+
+router.post("/start-url", createRequireUser(token => admin.auth().verifyIdToken(token, true)), async (req, res) => {
   try {
     const uid = String(req.user?.uid || "").trim();
     const requestedReturnUrl = String(req.body?.returnUrl || "").trim();
@@ -249,7 +275,7 @@ router.post("/start-url", requireUser, async (req, res) => {
     });
     return res.json({ ok: true, ...result });
   } catch (error) {
-    console.error("Garmin start-url error:", error?.message || error);
+    console.error("Garmin start-url failed");
     return res
       .status(error?.statusCode || 500)
       .json({ error: error?.message || "Failed to start Garmin OAuth" });
@@ -259,51 +285,13 @@ router.post("/start-url", requireUser, async (req, res) => {
 /**
  * Local-development fallback. Production app builds use POST /auth/garmin/start-url.
  */
-router.get("/start", async (req, res) => {
-  try {
-    if (process.env.NODE_ENV === "production") {
-      return res.status(410).send("Use POST /auth/garmin/start-url.");
-    }
+router.get("/start", (_req, res) => res.status(410).send("Use authenticated POST /auth/garmin/start-url."));
 
-    const { uid, redirectToApp, returnUrl } = req.query;
-    if (!uid) return res.status(400).send("Missing uid");
-
-    const requestedReturnUrl =
-      typeof redirectToApp === "string"
-        ? redirectToApp
-        : typeof returnUrl === "string"
-        ? returnUrl
-        : "";
-
-    const { authUrl, redirectUri, returnUrl: safeRedirectToApp } =
-      await buildGarminAuthUrl({
-        uid: String(uid),
-        requestedReturnUrl,
-      });
-
-    console.log("Garmin start:", {
-      uid: String(uid),
-      redirectUri,
-      requestedReturnUrl,
-      safeRedirectToApp,
-      authUrl,
-    });
-
-    return res.redirect(authUrl);
-  } catch (e) {
-    console.error("Garmin start error:", e);
-    return res.status(500).send("Failed to start Garmin OAuth");
-  }
-});
-
-/**
- * GET /auth/garmin/callback?code=...&state=...
- */
 router.get("/callback", async (req, res) => {
+  let webReturn;
   try {
     const { code, state, error } = req.query;
 
-    console.log("Garmin callback query:", req.query);
 
     // If Garmin returns an oauth error before we can look up state,
     // use the configured fallback deep link.
@@ -330,43 +318,40 @@ router.get("/callback", async (req, res) => {
 
     const stateRecord = await getState(String(state));
     const stateData = stateRecord?.data || null;
-    const stateRef = stateRecord?.ref || null;
 
+    if (stateData?.trainerWeb) {
+      webReturn = trainerWebReturn();
+      if (!webReturn || webReturn !== stateData.redirectToApp) return res.status(400).send("Garmin web authorization expired.");
+    }
+    const returnResult = values => res.redirect(webReturn
+      ? withQuery(webReturn, { garmin: values.success === "1" ? "linked" : "cancelled" })
+      : withQuery(appReturnUrl, values));
     const appReturnUrl = pickBestReturnUrl(
       stateData?.redirectToApp,
       defaultDeepLinkFail()
     );
 
     if (error) {
-      console.warn("Garmin oauth returned error:", error);
-      if (stateRef) await deleteStateByRef(stateRef);
-      return res.redirect(
-        withQuery(appReturnUrl, {
+      console.warn("Garmin authorization was not completed");
+      return returnResult({
           success: "0",
           reason: "oauth_error",
           error: String(error),
-        })
-      );
+        });
     }
 
     if (!code) {
-      if (stateRef) await deleteStateByRef(stateRef);
-      return res.redirect(
-        withQuery(appReturnUrl, {
+      return returnResult({
           success: "0",
           reason: "missing_code",
-        })
-      );
+        });
     }
 
     if (!stateData?.uid || !stateData?.codeVerifier) {
-      if (stateRef) await deleteStateByRef(stateRef);
-      return res.redirect(
-        withQuery(appReturnUrl, {
+      return returnResult({
           success: "0",
           reason: "invalid_or_expired_state",
-        })
-      );
+        });
     }
 
     const oauthConfig = getGarminOAuthConfig(
@@ -374,21 +359,20 @@ router.get("/callback", async (req, res) => {
     );
     const { clientId, clientSecret, redirectUri } = oauthConfig;
 
-    if (!clientId || !clientSecret || !redirectUri) {
+    if ((stateData.credentialProfile && oauthConfig.profile !== stateData.credentialProfile) ||
+        (stateData.integrationKey && stateData.integrationKey !== oauthConfig.integrationKey) ||
+        !clientId || !clientSecret || !redirectUri) {
       console.error("Garmin callback misconfig:", {
         credentialProfile: oauthConfig.profile,
         hasClientId: !!clientId,
         hasClientSecret: !!clientSecret,
         hasRedirectUri: !!redirectUri,
       });
-      if (stateRef) await deleteStateByRef(stateRef);
-      return res.redirect(
-        withQuery(appReturnUrl, {
+      return returnResult({
           success: "0",
           reason: "server_misconfig",
           profile: oauthConfig.profile,
-        })
-      );
+        });
     }
 
     const tokenParams = new URLSearchParams({
@@ -422,15 +406,12 @@ router.get("/callback", async (req, res) => {
     });
 
     if (!tokenResp.ok || !tokenJson?.access_token) {
-      console.error("Garmin token error:", tokenResp.status, tokenJson);
-      if (stateRef) await deleteStateByRef(stateRef);
-      return res.redirect(
-        withQuery(appReturnUrl, {
+      console.error("Garmin token exchange failed", { status: tokenResp.status });
+      return returnResult({
           success: "0",
           reason: "token_exchange_failed",
           status: String(tokenResp.status),
-        })
-      );
+        });
     }
 
     // Try to fetch Garmin userId
@@ -450,14 +431,21 @@ router.get("/callback", async (req, res) => {
       const idJson = await safeJson(idResp);
 
       if (idResp.ok) {
-        garminUserId = idJson?.userId || null;
+        garminUserId = idJson?.userId;
       } else {
-        console.warn("Garmin user id fetch failed:", idResp.status, idJson);
+        console.warn("Garmin user id fetch failed", { status: idResp.status });
       }
-    } catch (e) {
-      console.warn("Garmin user id fetch threw:", e?.message || e);
+    } catch {
+      console.warn("Garmin user id request failed");
     }
 
+    if (typeof garminUserId === "string") garminUserId = garminUserId.trim();
+    if (!garminUserId || (typeof garminUserId !== "string" && !Number.isSafeInteger(garminUserId))) return returnResult({ success: "0" });
+
+    if (typeof tokenJson.refresh_token !== "string" || !tokenJson.refresh_token.trim() ||
+        typeof tokenJson.access_token !== "string" || !tokenJson.access_token.trim()) {
+      return returnResult({success:"0", reason:"incomplete_grant"});
+    }
     const now = Date.now();
     const expiresInSec = Number(tokenJson.expires_in || 0);
     const expiresAtMs = now + Math.max(0, expiresInSec - 600) * 1000;
@@ -480,19 +468,13 @@ router.get("/callback", async (req, res) => {
       linkedAtMs: now,
       tokenEndpoint: TOKEN_ENDPOINT,
       userIdEndpointAttempted: USER_ID_ENDPOINT,
-    }, stateData.integrationKey || oauthConfig.integrationKey);
+    }, stateData.integrationKey || oauthConfig.integrationKey, stateData.linkEpoch ?? 0);
 
-    if (stateRef) await deleteStateByRef(stateRef);
 
-    console.log("Garmin success redirect:", {
-      appReturnUrl,
-      garminUserId,
-      uid: stateData.uid,
-    });
-
-    return res.redirect(withQuery(appReturnUrl, { success: "1" }));
-  } catch (e) {
-    console.error("Garmin callback error:", e);
+    return returnResult({ success: "1" });
+  } catch {
+    console.error("Garmin callback failed");
+    if (webReturn) return res.redirect(withQuery(webReturn, { garmin: "cancelled" }));
     return res.redirect(
       withQuery(defaultDeepLinkFail(), {
         success: "0",

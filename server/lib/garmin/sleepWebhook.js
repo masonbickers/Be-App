@@ -1,6 +1,6 @@
 // Keep sleep deliveries separate from daily/activity durations. Dependencies are
 // injected so delivery behaviour can be tested without real accounts or tokens.
-export function createSleepWebhookHandler({ findUser, save, timestamp, logError = console.error }) {
+export function createSleepWebhookHandler({ findUser, hold, save, timestamp, logError = console.error }) {
   return async (req, res) => {
     const payload = req.body?.payload || req.body?.body || req.body || {};
     const items = payload.sleeps;
@@ -24,20 +24,28 @@ export function createSleepWebhookHandler({ findUser, save, timestamp, logError 
     }
     try {
       const users = new Map();
+      let saved = 0, held = 0, unresolved = false;
       // Resolve all owners before writing. Unknown mappings remain retryable.
       for (const { item } of records) {
         if (!users.has(item.userId)) users.set(item.userId, await findUser(item.userId));
-        if (!users.get(item.userId)) return res.status(503).json({ error: 'sleep_user_not_linked' });
       }
       for (const { item, date, seconds } of records) {
-        await save(users.get(item.userId), `garmin_sleeps_${date}`, {
+        if (!users.get(item.userId)) {
+          if (await hold?.('sleeps', {...item, sleepingSeconds:seconds})) held++;
+          else unresolved = true;
+          continue;
+        }
+        const outcome = await save(users.get(item.userId), `garmin_sleeps_${date}`, {
           kind: 'sleeps', date, garminUserId: item.userId, updatedAt: timestamp(),
           data: { ...item, sleepingSeconds: seconds },
         });
+        if (outcome === "held") held++;
+        else if (outcome !== "duplicate") saved++;
       }
-      return res.status(200).json({ ok: true, saved: records.length });
+      if (unresolved) return res.status(503).json({ error: 'sleep_user_not_linked' });
+      return res.status(200).json({ ok: true, saved, held });
     } catch (error) {
-      logError('[garmin-webhook] sleep delivery failed', error);
+      logError('[garmin-webhook] sleep delivery failed');
       return res.status(503).json({ error: 'sleep_delivery_failed' });
     }
   };

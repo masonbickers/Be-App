@@ -1,3 +1,5 @@
+import { saveDelivery, holdDisputed } from '../lib/garmin/delivery.js';
+import { garminConnections } from "../lib/garmin/connectionStore.js";
 import { createHealthWebhookHandler } from "../lib/garmin/healthWebhook.js";
 import { createSleepWebhookHandler } from "../lib/garmin/sleepWebhook.js";
 import express from "express";
@@ -43,7 +45,52 @@ function extractActivitiesArray(payload) {
 }
 
 function pickGarminUserId(payload, item) {
-  return item?.userId || item?.userAccessToken || payload?.userId || null;
+  return item?.userId ?? payload?.userId ?? null;
+}
+
+// Do not persist authentication material in user-visible provider snapshots.
+function cleanProvider(value) {
+  if (Array.isArray(value)) return value.map(cleanProvider);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !/token|secret|authorization|credential|password/i.test(key))
+    .map(([key, entry]) => [key, cleanProvider(entry)]));
+}
+
+// Garmin can deliver summaries for several users in one request. Never route
+// the entire body using the identity on the first summary.
+async function dispatch(payload, rawWebhookDocId, activities) {
+  const items = activities ? extractActivitiesArray(payload) : extractDailiesArray(payload);
+  const groups = new Map();
+  for (const item of items) {
+    const id = pickGarminUserId(payload, item);
+    if (!item || !id || !['string','number'].includes(typeof id) ||
+        (payload.userId != null && String(id) !== String(payload.userId))) {
+      throw Error('Missing or inconsistent Garmin identity');
+    }
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(item);
+  }
+  const results = [];
+  let unresolved = false;
+  for (const [userId, records] of groups) {
+    const route = activities ? mapToUserActivities : mapToUserHealth;
+    const outcome = await route({rawWebhookDocId, allowUserWrite: !isTestPayload(payload),
+      payload: {userId, calendarDate:payload.calendarDate, [activities ? 'activities' : 'dailies']: records}});
+    if (!outcome.uid && !isTestPayload(payload)) {
+      for (const item of records) {
+        const row = activities ? item : {...item,calendarDate:pickCalendarDate(payload,item)};
+        if (await holdDisputed(admin.firestore(),userId,activities ? 'activities' : 'dailies',row))
+          results.push({mapped:false,outcome:'held'});
+        else unresolved = true;
+      }
+      continue;
+    }
+    results.push(...outcome.results);
+  }
+  // Finish independent owners, but keep the unresolved delivery retryable.
+  if (unresolved) throw Error('Garmin owner unavailable');
+  return results;
 }
 
 function pickCalendarDate(payload, item) {
@@ -57,24 +104,7 @@ function isTestPayload(payload) {
 }
 
 async function findUidByGarminUserId(garminUserId) {
-  if (!garminUserId) return null;
-  const db = admin.firestore();
-  const fields = [
-    "integrations.garminActivity.garminUserId",
-    "integrations.garmin.garminUserId",
-  ];
-
-  for (const field of fields) {
-    const snap = await db
-      .collection("users")
-      .where(field, "==", garminUserId)
-      .limit(1)
-      .get();
-
-    if (!snap.empty) return snap.docs[0].id;
-  }
-
-  return null;
+  return garminConnections(admin.firestore()).findOwner(garminUserId, ["garminActivity","garmin"]);
 }
 
 function pickUsefulHeaders(req) {
@@ -147,7 +177,7 @@ function calculatePaceSecPerKm({ item, distanceMeters, durationSeconds }) {
   const explicitSeconds = toFiniteNumber(item?.averagePaceSecPerKm);
   if (explicitSeconds !== null) return explicitSeconds;
 
-  const minutesPerKm = toFiniteNumber(item?.averagePaceInMinutesPerKilometer);
+  const minutesPerKm = toFiniteNumber(firstDefined(item?.averagePaceInMinutesPerKilometer, item?.summary?.averagePaceInMinutesPerKilometer));
   if (minutesPerKm !== null) return minutesPerKm * 60;
 
   if (distanceMeters > 0 && durationSeconds > 0) {
@@ -167,8 +197,10 @@ function mapGarminActivity(item, { garminUserId, rawWebhookDocId, index }) {
     firstDefined(item?.activityId, item?.summaryId, item?.activitySummaryId, item?.id, "")
   ).trim();
 
+  if (!activityId || activityId.length > 140 || activityDocId(activityId, index) !== activityId ||
+      activityId === '.' || activityId === '..') throw Error('Missing or unsafe Garmin activity ID');
   const activityType = normaliseActivityType(
-    firstDefined(item?.activityType, item?.sport, item?.sportType, item?.type)
+    firstDefined(item?.activityType, item?.sport, item?.sportType, item?.type, item?.summary?.activityType)
   );
 
   const distanceMeters =
@@ -202,7 +234,7 @@ function mapGarminActivity(item, { garminUserId, rawWebhookDocId, index }) {
     source: "garmin",
     activityId: activityId || activityDocId(null, index),
     type: activityType,
-    name: firstDefined(item?.activityName, item?.name, activityType, "Garmin activity"),
+    name: firstDefined(item?.activityName, item?.name, item?.summary?.activityName, activityType, "Garmin activity"),
     startTime: toIsoStartTime(item),
     distanceMeters,
     durationSeconds,
@@ -226,7 +258,7 @@ function mapGarminActivity(item, { garminUserId, rawWebhookDocId, index }) {
     createdAtMs: Date.now(),
     garminUserId,
     rawWebhookDocId,
-    rawGarminActivity: stripUndefinedDeep(item),
+    rawGarminActivity: stripUndefinedDeep({...item,userId:garminUserId}),
     updatedAt: getServerTimestamp(),
   };
   mapped.activityDedupeKey = activityDedupeKey(mapped);
@@ -279,11 +311,11 @@ async function mapToUserHealth({ payload, rawWebhookDocId, allowUserWrite }) {
     return { uid, garminUserId, results: [{ mapped: false, reason: "no_uid_match_or_test" }] };
   }
 
-  const batch = admin.firestore().batch();
+  const db = admin.firestore();
 
   for (const item of items) {
     const calendarDate = pickCalendarDate(payload, item);
-    if (!calendarDate) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(calendarDate)) throw Error('Invalid health date');
 
     const docId = `garmin_dailies_${calendarDate}`; 
     const userHealthRef = admin.firestore()
@@ -292,21 +324,19 @@ async function mapToUserHealth({ payload, rawWebhookDocId, allowUserWrite }) {
       .collection("garmin_health")
       .doc(docId);
 
-    const cleanPayload = stripUndefinedDeep(item);
+    const cleanPayload = stripUndefinedDeep({...item,userId:garminUserId,calendarDate});
 
-    batch.set(userHealthRef, {
+    const outcome = await saveDelivery(db, uid, userHealthRef, {
       kind: "dailies",
       date: calendarDate,
       updatedAt: getServerTimestamp(),
       garminUserId,
       rawWebhookDocId,
       data: cleanPayload 
-    }, { merge: true });
+    });
 
-    results.push({ calendarDate, mapped: true });
+    results.push({ calendarDate, mapped: outcome !== "held", outcome });
   }
-
-  await batch.commit();
   return { uid, garminUserId, results };
 }
 
@@ -339,10 +369,10 @@ async function mapToUserActivities({ payload, rawWebhookDocId, allowUserWrite })
   }
 
   const db = admin.firestore();
-  const batch = db.batch();
+
   const stravaActivities = await loadRecentStravaActivities(uid);
 
-  items.forEach((item, index) => {
+  for (const [index, item] of items.entries()) {
     const { docId, data } = mapGarminActivity(item, {
       garminUserId,
       rawWebhookDocId,
@@ -359,8 +389,7 @@ async function mapToUserActivities({ payload, rawWebhookDocId, allowUserWrite })
       .collection("garmin_activities")
       .doc(docId);
 
-    batch.set(
-      activityRef,
+    const outcome = await saveDelivery(db, uid, activityRef,
       {
         ...data,
         hiddenDuplicate: false,
@@ -373,77 +402,62 @@ async function mapToUserActivities({ payload, rawWebhookDocId, allowUserWrite })
             }
           : null,
       },
-      { merge: true }
-    );
-
-    if (duplicateStrava?.id) {
-      const stravaRef = db
-        .collection("users")
-        .doc(uid)
-        .collection("stravaActivities")
-        .doc(String(duplicateStrava.docId || duplicateStrava.id));
-      batch.set(
-        stravaRef,
-        {
-          hiddenDuplicate: true,
-          duplicateOf: {
-            provider: "garmin",
-            source: "garmin_activities",
-            id: docId,
-            activityId: data.activityId,
+      tx => {
+        if (!duplicateStrava?.id) return;
+        const stravaRef = db
+          .collection("users")
+          .doc(uid)
+          .collection("stravaActivities")
+          .doc(String(duplicateStrava.docId || duplicateStrava.id));
+        tx.set(
+          stravaRef,
+          {
+            hiddenDuplicate: true,
+            duplicateOf: {
+              provider: "garmin",
+              source: "garmin_activities",
+              id: docId,
+              activityId: data.activityId,
+            },
+            duplicateCheckedAt: getServerTimestamp(),
           },
-          duplicateCheckedAt: getServerTimestamp(),
-        },
-        { merge: true }
-      );
-    }
+          { merge: true }
+        );
+      }
+    );
 
     results.push({
       activityId: data.activityId,
       docId,
-      mapped: true,
+      mapped: outcome !== "held", outcome,
       duplicateStravaId: duplicateStrava?.id || null,
     });
-  });
-
-  await batch.commit();
+  }
   return { uid, garminUserId, results };
 }
 
 async function handleActivitiesWebhook(req, res) {
-  res.status(200).json({ ok: true });
-
   try {
-    const payload = normaliseIncomingBody(req.body);
-    const test = isTestPayload(payload);
+    const payload = cleanProvider(normaliseIncomingBody(req.body));
 
     const rawRef = await admin.firestore().collection("garmin_webhooks").add({
       receivedAt: getServerTimestamp(),
       kind: "activities",
-      payload: stripUndefinedDeep(payload),
+      payload: {summaryCount:extractActivitiesArray(payload).length},
       headers: pickUsefulHeaders(req),
-      test,
+      test: isTestPayload(payload),
     });
 
-    const outcome = await mapToUserActivities({
-      payload,
-      rawWebhookDocId: rawRef.id,
-      allowUserWrite: !test,
-    });
-
-    await rawRef.update({
-      processed: true,
-      uid: outcome.uid,
-      garminUserId: outcome.garminUserId,
-      results: outcome.results,
-    });
+    const results = await dispatch(payload, rawRef.id, true);
+    await rawRef.update({processed:true, results});
+    res.status(200).json({ok:true});
   } catch (e) {
-    console.error("Garmin Activities Webhook Processing Error:", e);
+    res.status(503).json({ok:false,error:"activity_delivery_failed"});
     await admin.firestore().collection("garmin_errors").add({
-      error: e.message,
+      error: "garmin_delivery_failed",
       at: getServerTimestamp(),
       context: "webhook_activities",
-    });
+    }).catch(() => {});
   }
 }
 
@@ -451,64 +465,56 @@ async function handleActivitiesWebhook(req, res) {
 /* Webhook Endpoint                                                           */
 /* -------------------------------------------------------------------------- */
 
+function saveHealthSummary(uid, id, data) {
+  const db = admin.firestore();
+  const ref = db.collection("users").doc(uid).collection("garmin_health").doc(id);
+  return saveDelivery(db, uid, ref, {...data, data:cleanProvider(data.data)});
+}
+
 router.post("/sleeps", createSleepWebhookHandler({
   findUser: async (garminUserId) => {
-    const users = await admin.firestore().collection("users")
-      .where("integrations.garmin.garminUserId", "==", garminUserId).limit(1).get();
-    return users.empty ? null : users.docs[0].id;
+    return garminConnections(admin.firestore()).findOwner(garminUserId, ["garmin"]);
   },
-  save: (uid, id, data) => admin.firestore().collection("users").doc(uid)
-    .collection("garmin_health").doc(id).set(data),
+  hold: (kind,item) => holdDisputed(admin.firestore(), item.userId, kind, cleanProvider(item)),
+  save: saveHealthSummary,
   timestamp: getServerTimestamp,
 }));
 
 for (const kind of ["hrv", "stressDetails"]) {
 router.post(`/${kind}`, createHealthWebhookHandler(kind, {
   findUser: async (garminUserId) => {
-    const users = await admin.firestore().collection("users")
-      .where("integrations.garmin.garminUserId", "==", garminUserId).limit(1).get();
-    return users.empty ? null : users.docs[0].id;
+    return garminConnections(admin.firestore()).findOwner(garminUserId, ["garmin"]);
   },
-  save: (uid, id, data) => admin.firestore().collection("users").doc(uid)
-    .collection("garmin_health").doc(id).set(data),
+  hold: (kind,item) => holdDisputed(admin.firestore(), item.userId, kind, cleanProvider(item)),
+  save: saveHealthSummary,
   timestamp: getServerTimestamp,
 }));
 }
 
 router.post("/dailies", async (req, res) => {
   try {
-    const payload = normaliseIncomingBody(req.body);
-    const test = isTestPayload(payload);
+    const payload = cleanProvider(normaliseIncomingBody(req.body));
 
     const rawRef = await admin.firestore().collection("garmin_webhooks").add({
       receivedAt: getServerTimestamp(),
       // Store summaries individually; history envelopes can exceed Firestore's 1 MiB limit.
       payload: { summaryCount: extractDailiesArray(payload).length },
       headers: pickUsefulHeaders(req),
-      test
+      test: isTestPayload(payload)
     });
 
-    const outcome = await mapToUserHealth({
-      payload,
-      rawWebhookDocId: rawRef.id,
-      allowUserWrite: !test
-    });
-
-    await rawRef.update({
-      processed: true,
-      uid: outcome.uid,
-      results: outcome.results
-    });
+    const results = await dispatch(payload, rawRef.id, false);
+    await rawRef.update({processed:true, results});
 
     res.status(200).json({ ok: true });
   } catch (e) {
-    console.error("Webhook Processing Error:", e);
+    console.error("Garmin webhook processing failed");
     res.status(503).json({ ok: false, error: "health_delivery_failed" });
     await admin.firestore().collection("garmin_errors").add({
-      error: e.message,
+      error: "garmin_delivery_failed",
       at: getServerTimestamp(),
       context: "webhook_dailies"
-    }).catch((logError) => console.error("Webhook error logging failed:", logError));
+    }).catch((logError) => console.error("Webhook error logging failed"));
   }
 });
 

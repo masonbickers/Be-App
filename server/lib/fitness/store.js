@@ -1,3 +1,4 @@
+import { programmeStore } from './programmes.js';
 import { FitnessError } from './access.js';
 import { agentReminderStore } from './agentReminders.mjs';
 import { canonicalMeals } from './meals.js';
@@ -47,6 +48,7 @@ export function sharedFitnessStore(db, access) {
         error.message = message;
         throw error;
       }).schedule,
+      ...programmeStore(db, uid, enrollment.planIds, zone),
       nutritionTargets,
       updateNutritionTargets,
       logExpenditure,

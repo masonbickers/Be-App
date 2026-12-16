@@ -15,6 +15,7 @@ import coachChatRoute from "./routes/coach-chat.js";
 import garminActivitiesRoutes from "./routes/garmin-activities.js";
 import garminHealthRoutes from "./routes/garmin-health.js";
 import garminTrainingRoutes from "./routes/garmin-training.js";
+import { createGarminWebhookGuard } from "./lib/garmin/webhookGuard.js";
 import garminWebhookRoutes from "./routes/garmin-webhook.js";
 import garminAuthRoutes from "./routes/garmin.js"; // OAuth logic
 import generateRunV2Router from "./routes/generate-run-v2.js";
@@ -79,8 +80,9 @@ const localOnly = (req, res, next) => {
 // ============================================================================
 
 // 1. Webhooks
-  app.use("/webhooks/garmin", garminWebhookRoutes);
-  app.use("/garmin-webhook", garminWebhookRoutes);
+  const guardWebhook = createGarminWebhookGuard(process.env);
+  app.use("/webhooks/garmin", guardWebhook, garminWebhookRoutes);
+  app.use("/garmin-webhook", guardWebhook, garminWebhookRoutes);
 
 // 2. Auth Flow
   app.use("/auth/garmin", garminAuthRoutes);
