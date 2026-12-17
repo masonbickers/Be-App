@@ -60,6 +60,8 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, verifyWorkl
     const app = createTrainerMcpApp({
       origin: config.origin, apiKey, authEmulator,
       programmeManagement,
+      athleteAccess: production && productionClient && productionCanary(env) && env.TRAINER_MCP_ATHLETE_PROFILE === '1'
+        ? canUseProgrammes(productionCanary(env), access) : undefined,
       programmeAccess: production ? canUseProgrammes(productionCanary(env),access) : undefined,
       clients, allowedUids, selfServiceClientId: productionClient, renewableRefresh: Boolean(productionClient),
       weightLogging: Boolean(productionClient && productionCanary(env)) && env.TRAINER_MCP_WEIGHT_LOGGING !== "0",

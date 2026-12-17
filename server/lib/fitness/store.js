@@ -1,3 +1,4 @@
+import { coachingHistory } from './coachingHistory.js';
 import { programmeStore } from './programmes.js';
 import { FitnessError } from './access.js';
 import { agentReminderStore } from './agentReminders.mjs';
@@ -41,6 +42,7 @@ export function sharedFitnessStore(db, access) {
       } };
     }
     return {
+      coaching: { timezone: zone, measurements: readMeasurements, history: coachingHistory(db, uid, zone) },
       ...meal,
       ...workout,
       scheduleAgentReminder: agentReminderStore(db, uid, (status, code, message) => {
