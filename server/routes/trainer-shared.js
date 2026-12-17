@@ -62,6 +62,8 @@ export function trainerSharedGateway({ env, auth, db, syntheticUids, verifyWorkl
       programmeManagement,
       programmeAccess: production ? canUseProgrammes(productionCanary(env),access) : undefined,
       clients, allowedUids, selfServiceClientId: productionClient, renewableRefresh: Boolean(productionClient),
+      weightLogging: Boolean(productionClient && productionCanary(env)) && env.TRAINER_MCP_WEIGHT_LOGGING !== "0",
+      weightAccess: canUseProgrammes(productionCanary(env), access),
       agentReminders: Boolean(productionClient),
       productionAppleSignIn: Boolean(productionClient) && env.TRAINER_PRODUCTION_MCP_APPLE_SIGN_IN === '1',
       readGarminActivities: garmin.readGarminActivities, readGarminRecovery: garmin.readGarminRecovery,
